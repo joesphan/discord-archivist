@@ -171,7 +171,8 @@ Copy `.env.example` to `.env`.
 | `POLL_MS` | `15000` | Incremental poll cadence |
 | `BACKFILL_DAYS` | `0` | `0` = full history; else recent N days on fresh cursors |
 | `BACKFILL_MAX_MESSAGES` | `0` | Per-channel cap per pass |
-| `MAX_ATTACH_MB` | `100` | Download cap; metadata always stored |
+| `MAX_ATTACH_MB` | `100` | Per-file download cap; metadata always stored |
+| `MAX_CACHE_GB` | `25` | Total attachment budget; `0` = unlimited |
 | `GUILD_ALLOWLIST` | — | Comma-separated guild ids |
 | `CHANNEL_DENYLIST` | — | Comma-separated channel ids |
 | `ENABLE_GATEWAY` | `0` | Live gateway (needs Message Content intent) |

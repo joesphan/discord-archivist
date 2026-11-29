@@ -39,6 +39,7 @@ async function pool<T>(items: T[], concurrency: number, fn: (item: T) => Promise
 export class Syncer {
   private timer: NodeJS.Timeout | null = null;
   private enumeration: { at: number; targets: Target[] } | null = null;
+  private cachedBytes: number;
   private status: SyncStatus = {
     running: false,
     lastPassAt: null,
@@ -56,7 +57,9 @@ export class Syncer {
     private readonly cfg: Config,
     private readonly db: ArchiveDb,
     private readonly api: DiscordApi,
-  ) {}
+  ) {
+    this.cachedBytes = Number(db.stats().attachment_bytes ?? 0);
+  }
 
   getStatus(): SyncStatus {
     return { ...this.status };
@@ -287,7 +290,13 @@ export class Syncer {
   private async downloadAttachment(a: DiscordAttachment): Promise<void> {
     const existing = this.db.getAttachment(a.id);
     if (existing?.path && existsSync(existing.path)) return;
-    if (existing?.error?.startsWith('too large')) return;
+    if (existing?.error?.startsWith('too large') || existing?.error?.startsWith('cache limit')) return;
+
+    const declared = a.size ?? 0;
+    if (this.cfg.maxCacheBytes > 0 && this.cachedBytes + declared > this.cfg.maxCacheBytes) {
+      this.db.completeAttachment(a.id, { error: 'cache limit reached (MAX_CACHE_GB)' });
+      return;
+    }
 
     try {
       const file = await downloadToStore(
@@ -298,6 +307,7 @@ export class Syncer {
         this.cfg.maxAttachBytes,
       );
       this.db.completeAttachment(a.id, { sha256: file.sha256, path: file.path });
+      this.cachedBytes += file.bytes;
       this.status.attachmentsDownloaded += 1;
     } catch (err) {
       const text = errorText(err).slice(0, 300);

@@ -22,6 +22,7 @@ export interface Config {
   backfillDays: number;
   backfillMaxMessages: number;
   maxAttachBytes: number;
+  maxCacheBytes: number;
   guildAllowlist: string[];
   channelDenylist: string[];
   enableGateway: boolean;
@@ -104,6 +105,7 @@ export function loadConfig(): Config {
     backfillDays: Math.max(0, int('BACKFILL_DAYS', 0)),
     backfillMaxMessages: Math.max(0, int('BACKFILL_MAX_MESSAGES', 0)),
     maxAttachBytes: Math.max(0, int('MAX_ATTACH_MB', 100)) * 1024 * 1024,
+    maxCacheBytes: Math.max(0, int('MAX_CACHE_GB', 25)) * 1024 * 1024 * 1024,
     guildAllowlist: list('GUILD_ALLOWLIST'),
     channelDenylist: list('CHANNEL_DENYLIST'),
     enableGateway: process.env.ENABLE_GATEWAY === '1',
