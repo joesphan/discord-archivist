@@ -1,0 +1,33 @@
+{
+  "name": "discord-archivist",
+  "version": "0.1.0",
+  "description": "Local Discord archive service: mirrors every message/file the bot can see into SQLite, exposes HTTP + MCP for other agents.",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "mcp": "node dist/mcp.js",
+    "cli": "node bin/archivist.mjs",
+    "test": "npm run build && node --test tests/smoke.test.mjs",
+    "smoke": "npm run build && node --test tests/smoke.test.mjs"
+  },
+  "bin": {
+    "archivist": "bin/archivist.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.31.0",
+    "discord.js": "^14.27.0",
+    "ssh2": "^1.17.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ssh2": "^1.15.5",
+    "typescript": "^5.9.0"
+  }
+}

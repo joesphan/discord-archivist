@@ -1,0 +1,428 @@
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname } from 'node:path';
+import ssh2 from 'ssh2';
+import type { ParsedKey, ServerChannel } from 'ssh2';
+import type { Config } from './env.js';
+import type { ArchiveService } from './service.js';
+import type { Syncer } from './sync.js';
+
+const { Server, utils } = ssh2;
+
+interface Deps {
+  cfg: Config;
+  service: ArchiveService;
+  syncer: Syncer;
+}
+
+export interface SshServer {
+  port: number;
+  close: () => Promise<void>;
+}
+
+interface ParsedArgs {
+  positional: string[];
+  flags: Map<string, string>;
+}
+
+function splitArgs(input: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (const ch of input) {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        out.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) out.push(current);
+  return out;
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
+  const positional: string[] = [];
+  const flags = new Map<string, string>();
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      if (eq > 2) {
+        flags.set(arg.slice(2, eq), arg.slice(eq + 1));
+      } else {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          flags.set(arg.slice(2), next);
+          i += 1;
+        } else {
+          flags.set(arg.slice(2), 'true');
+        }
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { positional, flags };
+}
+
+function ensureHostKey(path: string): Buffer {
+  if (existsSync(path)) return readFileSync(path);
+  mkdirSync(dirname(path), { recursive: true });
+  const pair = utils.generateKeyPairSync('ed25519');
+  writeFileSync(path, pair.private, { mode: 0o600 });
+  try {
+    chmodSync(path, 0o600);
+  } catch {
+    /* Windows ACLs; mode is best-effort */
+  }
+  return readFileSync(path);
+}
+
+function loadAuthorizedKeys(path: string): ParsedKey[] {
+  if (!existsSync(path)) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(
+      path,
+      '# Add one SSH public key per line. Example:\n# ssh-ed25519 AAAA... agent@laptop\n',
+      { mode: 0o600 },
+    );
+    return [];
+  }
+  const keys: ParsedKey[] = [];
+  for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const parsed = utils.parseKey(trimmed);
+    if (parsed instanceof Error) continue;
+    if (Array.isArray(parsed)) keys.push(...parsed);
+    else keys.push(parsed);
+  }
+  return keys;
+}
+
+function keyLineFingerprint(key: ParsedKey): string {
+  return createHash('sha256').update(key.getPublicSSH()).digest('base64');
+}
+
+function jsonOut(stream: ServerChannel, value: unknown): void {
+  stream.write(`${JSON.stringify(value, null, 2)}\n`);
+}
+
+function fail(stream: ServerChannel, status: number, message: string): void {
+  stream.stderr.write(`${message}\n`);
+  stream.exit(status);
+  stream.end();
+}
+
+export async function startSshServer({ cfg, service, syncer }: Deps): Promise<SshServer> {
+  const hostKey = ensureHostKey(cfg.sshHostKeyFile);
+  const authorized = loadAuthorizedKeys(cfg.sshAuthorizedKeysFile);
+  console.log(
+    `[ssh] key auth: ${authorized.length} authorized key(s) from ${cfg.sshAuthorizedKeysFile}`,
+  );
+  for (const key of authorized) console.log(`[ssh] authorized ${key.type} sha256:${keyLineFingerprint(key)}`);
+
+  let active = 0;
+  const server = new Server({ hostKeys: [hostKey], ident: 'discord-archivist' }, (client) => {
+    active += 1;
+    client.on('close', () => {
+      active -= 1;
+    });
+
+    client.on('authentication', (ctx) => {
+      if (ctx.method !== 'publickey') {
+        ctx.reject(['publickey']);
+        return;
+      }
+      const keys = loadAuthorizedKeys(cfg.sshAuthorizedKeysFile);
+      const match = keys.find((k) => k.getPublicSSH().equals(ctx.key.data));
+      if (!match) {
+        ctx.reject();
+        return;
+      }
+      if (ctx.signature) {
+        const blob = ctx.blob;
+        if (!blob) {
+          ctx.reject();
+          return;
+        }
+        let ok = false;
+        try {
+          ok = match.verify(blob, ctx.signature, ctx.hashAlgo);
+        } catch {
+          ok = false;
+        }
+        if (!ok) {
+          ctx.reject();
+          return;
+        }
+      }
+      ctx.accept();
+    });
+
+    client.on('ready', () => {
+      client.on('session', (acceptSession) => {
+        const session = acceptSession();
+        session.on('exec', (acceptExec, _rejectExec, info) => {
+          const stream = acceptExec();
+          if (active > 16) {
+            fail(stream, 1, 'too many concurrent sessions');
+            return;
+          }
+          const argv = splitArgs(info.command);
+          void runCommand(argv, stream, { cfg, service, syncer }).catch((err: unknown) => {
+            const message = err instanceof Error ? err.stack ?? err.message : String(err);
+            fail(stream, 1, `error: ${message}`);
+          });
+        });
+      });
+    });
+
+    client.on('error', (err: Error) => {
+      console.error(`[ssh] client error: ${err.message}`);
+    });
+  });
+
+  const { promise, resolve, reject } = Promise.withResolvers<SshServer>();
+  server.once('error', reject);
+  server.listen(cfg.sshPort, cfg.sshHost, () => {
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : cfg.sshPort;
+    console.log(`[ssh] listening on ${cfg.sshHost}:${port} (user: any, key-only)`);
+    resolve({
+      port,
+      close: () =>
+        new Promise<void>((done) => {
+          server.close(() => done());
+        }),
+    });
+  });
+  return promise;
+}
+
+async function runCommand(argv: string[], stream: ServerChannel, deps: Deps): Promise<void> {
+  const [command = 'help', ...rest] = argv;
+  const args = parseArgs(rest);
+  const { service, syncer, cfg } = deps;
+  const limit = Number(args.flags.get('limit') ?? 20);
+
+  switch (command) {
+    case 'help':
+      stream.end(`discord-archivist SSH API
+
+  stats
+  channels [--guild <id>]
+  search "<text>" [--channel <id>] [--limit N]
+  messages <channel_id> [--limit N] [--before <id>] [--after <id>]
+  get <message_id>
+  resolve <chat> <file>
+  pull <chat> <file>            # writes raw bytes to stdout
+  cat <attachment_id|sha256>    # writes raw bytes to stdout
+  export <channel_id>           # NDJSON to stdout
+  sync [channel_id]
+
+Examples:
+  ssh -p ${cfg.sshPort} archivist@host search "fuel pump" --limit 5
+  ssh -p ${cfg.sshPort} archivist@host pull "epictuner" "log.txt" > log.txt
+  ssh -p ${cfg.sshPort} archivist@host export 123456789 > channel.jsonl
+`);
+      return;
+
+    case 'stats':
+      jsonOut(stream, { ok: true, ...service.stats(), sync: syncer.getStatus() });
+      stream.exit(0);
+      stream.end();
+      return;
+
+    case 'channels': {
+      const guildId = args.flags.get('guild');
+      jsonOut(stream, { ok: true, channels: service.listChannels(guildId) });
+      stream.exit(0);
+      stream.end();
+      return;
+    }
+
+    case 'search': {
+      const query = args.positional.join(' ');
+      if (!query) return fail(stream, 2, 'usage: search "<text>" [--channel id] [--limit N]');
+      const result = service.search({
+        query,
+        channelId: args.flags.get('channel'),
+        authorId: args.flags.get('author'),
+        after: args.flags.get('after'),
+        before: args.flags.get('before'),
+        limit: Number.isFinite(limit) ? limit : 20,
+      });
+      jsonOut(stream, { ok: true, ...result });
+      stream.exit(0);
+      stream.end();
+      return;
+    }
+
+    case 'messages': {
+      const channelId = args.positional[0] ?? args.flags.get('channel');
+      if (!channelId) return fail(stream, 2, 'usage: messages <channel_id> [--limit N]');
+      const result = service.list({
+        channelId,
+        before: args.flags.get('before'),
+        after: args.flags.get('after'),
+        limit: Number.isFinite(limit) ? limit : 50,
+        order: 'desc',
+      });
+      jsonOut(stream, { ok: true, ...result });
+      stream.exit(0);
+      stream.end();
+      return;
+    }
+
+    case 'get': {
+      const id = args.positional[0];
+      if (!id) return fail(stream, 2, 'usage: get <message_id>');
+      const message = service.getMessage(id);
+      if (!message) return fail(stream, 1, `message not found: ${id}`);
+      jsonOut(stream, { ok: true, message });
+      stream.exit(0);
+      stream.end();
+      return;
+    }
+
+    case 'resolve': {
+      const [chat, file] = args.positional;
+      if (!file) return fail(stream, 2, 'usage: resolve <chat> <file>');
+      const matches = service.resolveFiles(chat, file, Number.isFinite(limit) ? limit : 25);
+      jsonOut(stream, {
+        ok: true,
+        count: matches.length,
+        matches,
+        note:
+          matches.length === 1
+            ? 'single match'
+            : matches.length === 0
+              ? 'no attachment matched; check the channel name and that the bot is invited'
+              : 'multiple matches; pass a narrower chat/file or cat an attachment_id',
+      });
+      stream.exit(0);
+      stream.end();
+      return;
+    }
+
+    case 'pull': {
+      const [chat, file] = args.positional;
+      if (!chat || !file) return fail(stream, 2, 'usage: pull <chat> <file>');
+      const matches = service.resolveFiles(chat, file, 25);
+      if (matches.length === 0) {
+        return fail(
+          stream,
+          1,
+          `no file matching "${file}" in chat "${chat}". The bot only sees channels it is invited to.`,
+        );
+      }
+      if (matches.length > 1) {
+        return fail(
+          stream,
+          2,
+          `ambiguous: ${matches.length} matches. Narrow the query or cat an id:\n${JSON.stringify(matches, null, 2)}`,
+        );
+      }
+      const match = matches[0]!;
+      if (!match.local_path || !existsSync(match.local_path)) {
+        return fail(
+          stream,
+          1,
+          `file metadata exists but bytes are not cached (${match.sha256 ?? 'no sha'}). Re-sync or fetch from ${match.url}`,
+        );
+      }
+      streamFile(stream, match.local_path);
+      return;
+    }
+
+    case 'cat': {
+      const idOrSha = args.positional[0];
+      if (!idOrSha) return fail(stream, 2, 'usage: cat <attachment_id|sha256>');
+      const row = /^[a-f0-9]{64}$/.test(idOrSha)
+        ? service.db.getAttachmentBySha(idOrSha)
+        : service.db.getAttachment(idOrSha);
+      if (!row) return fail(stream, 1, `attachment not found: ${idOrSha}`);
+      if (!row.path || !existsSync(row.path)) {
+        return fail(stream, 1, `bytes not cached: ${row.error ?? 'download failed or too large'}`);
+      }
+      streamFile(stream, row.path);
+      return;
+    }
+
+    case 'export': {
+      const channelId = args.positional[0];
+      if (!channelId) return fail(stream, 2, 'usage: export <channel_id>');
+      const rows = service.db.exportChannel(channelId);
+      const attachments = service.db.getAttachmentsForMessages(rows.map((m) => m.id));
+      const byMessage = new Map<string, typeof attachments>();
+      for (const a of attachments) {
+        const list = byMessage.get(a.message_id) ?? [];
+        list.push(a);
+        byMessage.set(a.message_id, list);
+      }
+      for (const m of rows) {
+        stream.write(`${JSON.stringify({ ...m, attachments: byMessage.get(m.id) ?? [] })}\n`);
+      }
+      stream.exit(0);
+      stream.end();
+      return;
+    }
+
+    case 'sync': {
+      const channelId = args.positional[0];
+      jsonOut(stream, {
+        ok: true,
+        note: channelId ? `syncing ${channelId}` : 'full pass started',
+      });
+      void (channelId ? syncer.syncChannel(channelId) : syncer.runPass(true)).catch((err: unknown) => {
+        console.error(`[ssh] sync failed: ${String(err)}`);
+      });
+      stream.exit(0);
+      stream.end();
+      return;
+    }
+
+    default:
+      return fail(stream, 2, `unknown command: ${command}\nrun "help"`);
+  }
+}
+
+function streamFile(stream: ServerChannel, path: string): void {
+  const source = createReadStream(path);
+  source.on('error', (err) => fail(stream, 1, `read failed: ${err.message}`));
+  source.on('end', () => {
+    stream.exit(0);
+    stream.end();
+  });
+  source.pipe(stream, { end: false });
+}

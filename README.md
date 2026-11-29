@@ -1,0 +1,209 @@
+# discord-archivist
+
+A local service that mirrors every Discord message and file a bot can see into
+SQLite, then serves that archive to other agents over **HTTP**, **SSH** and
+**MCP**. Agents can search chat history and pull the exact file bytes without
+touching Discord or holding a bot token.
+
+```
+                      ┌──────────────────────────────┐
+ Discord REST  ──────▶│  indexer (poll + backfill)   │
+ (bot token)          │  cursors per channel         │
+                      └──────────────┬───────────────┘
+                                     │
+                           ┌─────────▼─────────┐
+                           │ SQLite + FTS5     │
+                           │ data/files/<sha>  │
+                           └────┬──────┬───────┘
+                                │      │
+             HTTP :8787 ◀───────┘      └────────▶ SSH :2222/2223
+             (JSON, files, export)                (key-only command API)
+                                │
+                          MCP stdio (discord_* tools)
+```
+
+## What it indexes
+
+- Every guild channel the bot can read: text, announcement, forum/media threads,
+  active and archived public threads.
+- DM/group-DM channels **the bot itself** participates in.
+- Message text, author, timestamps, replies, mentions, pins, embeds (raw JSON),
+  edits (on re-fetch), and attachments.
+- Attachment **metadata always**; bytes are downloaded content-addressed when
+  below `MAX_ATTACH_MB` (default 100 MB).
+
+Deleted messages are kept (this is an archive). With `ENABLE_GATEWAY=1` and the
+Message Content intent enabled in the developer portal, edits/deletes are
+captured live too.
+
+### Honest limits
+
+- A bot only sees servers it was invited to and channels it has permission for.
+  Your **personal DMs are invisible** to a bot. Indexing those would require a
+  user self-bot, which violates Discord's ToS; this project does not do that.
+- Without the privileged Message Content intent, live gateway events arrive with
+  empty content. REST backfill/polling is unaffected, which is why polling is
+  the default.
+- No self-hosted OCR/transcription: images, audio and video are stored and
+  served as files, not interpreted.
+
+## Quick start
+
+```bash
+npm install
+npm run build
+# put DISCORD_TOKEN in .env, or let the sibling clankerchat/.env supply it
+node dist/index.js
+```
+
+On first start it:
+
+1. verifies the bot token and lists guilds,
+2. creates `data/archive.db`, `data/files/`, `data/api-token`,
+   `data/authorized_keys`, `data/ssh_host_ed25519_key`,
+3. starts backfilling, then polls every `POLL_MS`.
+
+The bot must already be invited to the servers you want. Invite URL:
+
+```
+https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&scope=bot&permissions=66560
+```
+
+`66560` = View Channels + Read Message History. Add Attach Files only if the bot
+will post. **No privileged intents are required.**
+
+## Access for agents
+
+### 1. HTTP (LAN)
+
+Bind is `0.0.0.0:8787`. When `API_TOKEN` is unset and the bind is not loopback,
+a token is generated once into `data/api-token`.
+
+```bash
+TOKEN=$(cat data/api-token)
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://192.168.0.12:8787/messages?q=fuel%20pump&limit=10"
+```
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /messages?q=&channel_id=&author_id=&after=&before=&limit=&offset=` | FTS search; `format=md\|jsonl` |
+| `GET /messages?channel_id=<id>&limit=50` | List without search |
+| `GET /messages/<id>` | One message + attachments |
+| `GET /channels` / `GET /guilds` | Visibility map |
+| `GET /attachments?q=<filename>` | Find files |
+| `GET /attachments/resolve?chat=<chat>&file=<name>` | "the file from that chat" |
+| `GET /attachments/<id>/content` | Raw bytes |
+| `GET /files/<sha256>` | Raw bytes by hash |
+| `GET /export?channel_id=<id>` | NDJSON channel dump |
+| `POST /sync` `{"channel_id":"..."}` | Trigger indexing |
+| `GET /stats`, `GET /sync/status`, `GET /health` | Health/counters |
+| `GET /openapi.json` | Machine-readable surface |
+
+`GET /health` is unauthenticated. Everything else needs the bearer token (or
+`?token=`). CORS is open for GET so a browser dashboard can read it.
+
+### 2. SSH (no token, key-only)
+
+Add agent public keys to `data/authorized_keys` (one per line; hot-reloaded):
+
+```bash
+cat ~/.ssh/id_ed25519.pub >> data/authorized_keys
+```
+
+The SSH server never gives a shell. It only runs archive commands:
+
+```bash
+ssh -p 2223 archivist@192.168.0.12 stats
+ssh -p 2223 archivist@192.168.0.12 search "fuel pump" --limit 5
+ssh -p 2223 archivist@192.168.0.12 pull "general" "KLEpic.rar" > KLEpic.rar
+ssh -p 2223 archivist@192.168.0.12 cat <attachment_id> > file.bin
+ssh -p 2223 archivist@192.168.0.12 export 1356732771325968630 > channel.jsonl
+```
+
+`pull <chat> <file>` resolves by channel/thread name + filename substring. If it
+is ambiguous it prints every candidate on stderr and exits 2; no silent guessing.
+Bytes stream on stdout, so a plain redirect works and the SHA-256 can be verified
+against the candidate metadata.
+
+Port 2222 is the default; this machine uses **2223** because 2222 is taken.
+
+### 3. CLI (single file, zero deps)
+
+`bin/archivist.mjs` only needs Node 18+ and network access to the service:
+
+```bash
+node bin/archivist.mjs search "igniter" --limit 10
+node bin/archivist.mjs pull "general" "KLEpic.rar" --out ./KLEpic.rar
+node bin/archivist.mjs export 1356732771325968630 --out channel.jsonl
+```
+
+Configuration: `ARCHIVIST_URL` (default `http://127.0.0.1:8787`),
+`ARCHIVIST_TOKEN` or `data/api-token`.
+
+### 4. MCP
+
+```bash
+claude mcp add --scope user discord-archivist -- node "<ABS>/dist/mcp.js"
+```
+
+Tools: `discord_search`, `discord_list_messages`, `discord_get_message`,
+`discord_list_channels`, `discord_list_attachments`, `discord_resolve_file`,
+`discord_fetch_attachment`, `discord_stats`, `discord_sync`.
+
+`discord_fetch_attachment` writes the file locally and returns its path, so the
+calling agent can read it with its normal file tools. Set `ARCHIVIST_URL` for a
+remote service; the token is read from `data/api-token`.
+
+## Configuration
+
+Copy `.env.example` to `.env`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | — | Bot token; falls back to `../clankerchat/.env` |
+| `DATA_DIR` | `./data` | SQLite + attachment store |
+| `HOST` / `PORT` | `0.0.0.0` / `8787` | HTTP bind |
+| `API_TOKEN` | auto | Bearer token; generated for non-loopback binds |
+| `SSH_ENABLED` | `1` | Embedded key-only SSH API |
+| `SSH_HOST` / `SSH_PORT` | `0.0.0.0` / `2222` | SSH bind |
+| `SSH_AUTHORIZED_KEYS` | `data/authorized_keys` | Public keys, hot-reloaded |
+| `POLL_MS` | `15000` | Incremental poll cadence |
+| `BACKFILL_DAYS` | `0` | `0` = full history; else recent N days on fresh cursors |
+| `BACKFILL_MAX_MESSAGES` | `0` | Per-channel cap per pass |
+| `MAX_ATTACH_MB` | `100` | Download cap; metadata always stored |
+| `GUILD_ALLOWLIST` | — | Comma-separated guild ids |
+| `CHANNEL_DENYLIST` | — | Comma-separated channel ids |
+| `ENABLE_GATEWAY` | `0` | Live gateway (needs Message Content intent) |
+| `ARCHIVIST_OFFLINE` | `0` | Serve an existing archive without polling |
+
+## Running as a service
+
+```powershell
+# elevated PowerShell (S4U scheduled task, no console window)
+powershell -ExecutionPolicy Bypass -File scripts\install-task.ps1
+Start-ScheduledTask -TaskName discord-archivist
+```
+
+`scripts\uninstall-task.ps1` removes it. Logs stay with the task; run once in a
+terminal first to confirm the token and guild list.
+
+## Security
+
+- Token and archive stay local; never commit `.env` or `data/`.
+- HTTP uses a bearer token; SSH is Ed25519 key-only, no shell, no forwarding.
+- Every command is read-only except `sync`, which only fetches from Discord.
+- Both listeners are on `0.0.0.0` for LAN use. Restrict with Windows Firewall
+  to your subnet; do not expose either port to the internet without a tunnel.
+
+## Development
+
+```bash
+npm run build
+npm test          # node:test smoke: DB, FTS, HTTP auth/search/file
+```
+
+Layout: `src/env.ts` config, `src/db.ts` SQLite/FTS, `src/discord.ts` REST,
+`src/sync.ts` enumerator/backfiller, `src/service.ts` hydration/resolve,
+`src/server.ts` HTTP, `src/ssh.ts` command API, `src/mcp.ts` MCP tools,
+`bin/archivist.mjs` standalone CLI.
