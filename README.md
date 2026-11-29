@@ -74,6 +74,28 @@ scheduled task afterwards.
 
 `GET /health` reports `mode` (`bot`/`user`) and `send_enabled`.
 
+### On-demand mode (`ONDEMAND=1`)
+
+No backfill and no background poller. Search is performed against Discord when
+an agent asks:
+
+- `GET /messages?q=...&channel_id=...` searches that DM/group DM or guild
+  channel/thread.
+- `GET /messages?q=...&guild_id=...` searches one guild.
+- `GET /messages?q=...` searches every guild (up to 25 hits each) and merges
+  cached DM hits.
+- `GET /messages?channel_id=...` lists the latest live messages in a channel.
+
+Results are cached as metadata only. Attachments are downloaded on first
+request (`/attachments/<id>/content`, `pull`, `cat`), not during search.
+`POST /sync` and the SSH `sync` command return `409` in this mode.
+`ONDEMAND_SCAN_MESSAGES` bounds the recent-message scan used when Discord's
+exact `attachment_filename` search misses.
+
+Trade-offs: each query spends Discord search rate limit; a global query is one
+request per guild; only 25 hits per guild are fetched per call; thread listing
+is still the bot-only endpoint, so only known threads are searched by id.
+
 ### Honest limits
 
 - A bot only sees servers it was invited to and channels it has permission for.
@@ -104,7 +126,8 @@ On first start it:
 1. verifies the bot token and lists guilds,
 2. creates `data/archive.db`, `data/files/`, `data/api-token`,
    `data/authorized_keys`, `data/ssh_host_ed25519_key`,
-3. starts backfilling, then polls every `POLL_MS`.
+3. starts backfilling, then polls every `POLL_MS` — unless `ONDEMAND=1`, in
+   which case it serves live Discord searches and never backfills.
 
 The bot must already be invited to the servers you want. Invite URL:
 
@@ -224,6 +247,8 @@ Copy `.env.example` to `.env`.
 | `ALLOW_SEND` | `0` | Enables agent-initiated sends |
 | `SEND_ALLOWLIST` | — | Comma-separated channel ids allowed for sends |
 | `SEND_RATE_PER_MIN` | `5` | Send rate limit |
+| `ONDEMAND` | `0` | `1` = no backfill/poll; search Discord live per request |
+| `ONDEMAND_SCAN_MESSAGES` | `500` | Recent-message scan cap for filename resolution |
 | `DATA_DIR` | `./data` | SQLite + attachment store |
 | `HOST` / `PORT` | `0.0.0.0` / `8787` | HTTP bind |
 | `API_TOKEN` | auto | Bearer token; generated for non-loopback binds |

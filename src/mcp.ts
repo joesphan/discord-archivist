@@ -192,7 +192,7 @@ server.tool(
 
 server.tool(
   'discord_sync',
-  'Trigger an immediate sync pass, or one channel by id. Returns 202-style status; poll discord_stats for progress.',
+  'Trigger an immediate sync pass, or one channel by id. Disabled (409) when the service runs in on-demand mode; poll discord_stats for progress otherwise.',
   { channel_id: z.string().optional() },
   async ({ channel_id }) => {
     const res = await fetch(`${baseUrl}/sync`, {

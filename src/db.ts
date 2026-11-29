@@ -509,6 +509,16 @@ export class ArchiveDb {
     return this.all<ChannelRow>('SELECT * FROM channels WHERE type IN (10, 11, 12) ORDER BY id');
   }
 
+  findChannelsByName(name: string, limit = 5): ChannelRow[] {
+    return this.all<ChannelRow>(
+      `SELECT * FROM channels
+       WHERE name = ? COLLATE NOCASE OR name LIKE ? COLLATE NOCASE
+       ORDER BY (name = ? COLLATE NOCASE) DESC, updated_at DESC
+       LIMIT ?`,
+      [name, `%${name.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, name, limit],
+    );
+  }
+
   getChannel(channelId: string): ChannelRow | null {
     return this.one<ChannelRow>('SELECT * FROM channels WHERE id = ?', [channelId]) ?? null;
   }

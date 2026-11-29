@@ -277,14 +277,23 @@ Examples:
     case 'search': {
       const query = args.positional.join(' ');
       if (!query) return fail(stream, 2, 'usage: search "<text>" [--channel id] [--limit N]');
-      const result = service.search({
-        query,
-        channelId: args.flags.get('channel'),
-        authorId: args.flags.get('author'),
-        after: args.flags.get('after'),
-        before: args.flags.get('before'),
-        limit: Number.isFinite(limit) ? limit : 20,
-      });
+      const result = cfg.onDemand
+        ? await service.searchLive({
+            query,
+            channelId: args.flags.get('channel'),
+            authorId: args.flags.get('author'),
+            after: args.flags.get('after'),
+            before: args.flags.get('before'),
+            limit: Number.isFinite(limit) ? limit : 20,
+          })
+        : service.search({
+            query,
+            channelId: args.flags.get('channel'),
+            authorId: args.flags.get('author'),
+            after: args.flags.get('after'),
+            before: args.flags.get('before'),
+            limit: Number.isFinite(limit) ? limit : 20,
+          });
       jsonOut(stream, { ok: true, ...result });
       stream.exit(0);
       stream.end();
@@ -294,13 +303,19 @@ Examples:
     case 'messages': {
       const channelId = args.positional[0] ?? args.flags.get('channel');
       if (!channelId) return fail(stream, 2, 'usage: messages <channel_id> [--limit N]');
-      const result = service.list({
-        channelId,
-        before: args.flags.get('before'),
-        after: args.flags.get('after'),
-        limit: Number.isFinite(limit) ? limit : 50,
-        order: 'desc',
-      });
+      const result = cfg.onDemand
+        ? await service.listLive(channelId, {
+            before: args.flags.get('before'),
+            after: args.flags.get('after'),
+            limit: Number.isFinite(limit) ? limit : 50,
+          })
+        : service.list({
+            channelId,
+            before: args.flags.get('before'),
+            after: args.flags.get('after'),
+            limit: Number.isFinite(limit) ? limit : 50,
+            order: 'desc',
+          });
       jsonOut(stream, { ok: true, ...result });
       stream.exit(0);
       stream.end();
@@ -321,7 +336,9 @@ Examples:
     case 'resolve': {
       const [chat, file] = args.positional;
       if (!file) return fail(stream, 2, 'usage: resolve <chat> <file>');
-      const matches = service.resolveFiles(chat, file, Number.isFinite(limit) ? limit : 25);
+      const matches = cfg.onDemand
+        ? await service.resolveFilesLive(chat, file, Number.isFinite(limit) ? limit : 25)
+        : service.resolveFiles(chat, file, Number.isFinite(limit) ? limit : 25);
       jsonOut(stream, {
         ok: true,
         count: matches.length,
@@ -341,7 +358,9 @@ Examples:
     case 'pull': {
       const [chat, file] = args.positional;
       if (!chat || !file) return fail(stream, 2, 'usage: pull <chat> <file>');
-      const matches = service.resolveFiles(chat, file, 25);
+      const matches = cfg.onDemand
+        ? await service.resolveFilesLive(chat, file, 25)
+        : service.resolveFiles(chat, file, 25);
       if (matches.length === 0) {
         return fail(
           stream,
@@ -357,14 +376,22 @@ Examples:
         );
       }
       const match = matches[0]!;
-      if (!match.local_path || !existsSync(match.local_path)) {
+      let filePath = match.local_path;
+      if ((!filePath || !existsSync(filePath)) && cfg.onDemand) {
+        try {
+          filePath = await service.ensureAttachment(match.attachment_id);
+        } catch (err) {
+          return fail(stream, 1, `download failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (!filePath || !existsSync(filePath)) {
         return fail(
           stream,
           1,
           `file metadata exists but bytes are not cached (${match.sha256 ?? 'no sha'}). Re-sync or fetch from ${match.url}`,
         );
       }
-      streamFile(stream, match.local_path);
+      streamFile(stream, filePath);
       return;
     }
 
@@ -375,10 +402,18 @@ Examples:
         ? service.db.getAttachmentBySha(idOrSha)
         : service.db.getAttachment(idOrSha);
       if (!row) return fail(stream, 1, `attachment not found: ${idOrSha}`);
-      if (!row.path || !existsSync(row.path)) {
+      let filePath = row.path;
+      if ((!filePath || !existsSync(filePath)) && cfg.onDemand) {
+        try {
+          filePath = await service.ensureAttachment(row.id);
+        } catch (err) {
+          return fail(stream, 1, `download failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (!filePath || !existsSync(filePath)) {
         return fail(stream, 1, `bytes not cached: ${row.error ?? 'download failed or too large'}`);
       }
-      streamFile(stream, row.path);
+      streamFile(stream, filePath);
       return;
     }
 
@@ -423,6 +458,7 @@ Examples:
     }
 
     case 'sync': {
+      if (cfg.onDemand) return fail(stream, 409, 'on-demand mode: backfill and polling are disabled');
       const channelId = args.positional[0];
       jsonOut(stream, {
         ok: true,

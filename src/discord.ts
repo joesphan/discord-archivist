@@ -34,6 +34,27 @@ export interface ApiThreadsPage {
   has_more?: boolean;
 }
 
+export interface DiscordSearchResponse {
+  total_results: number;
+  messages: DiscordMessage[][];
+}
+
+export interface DiscordSearchQuery {
+  content?: string;
+  channel_id?: string;
+  author_id?: string;
+  after?: string;
+  before?: string;
+  attachment_filename?: string;
+  has?: string;
+  limit?: number;
+  offset?: number;
+}
+
+function routePath(path: string): `/${string}` {
+  return path as `/${string}`;
+}
+
 /** Channel types worth indexing. Forum/media parents hold threads, not messages. */
 export const TEXT_CHANNEL_TYPES = new Set([0, 1, 3, 5, 10, 11, 12, 15, 16]);
 export const FORUM_CHANNEL_TYPES = new Set([15, 16]);
@@ -202,6 +223,37 @@ export class DiscordApi {
     if (opts.before) query.before = opts.before;
     if (opts.after) query.after = opts.after;
     return this.request<DiscordMessage[]>('GET', Routes.channelMessages(channelId), { query });
+  }
+
+  private searchQuery(q: DiscordSearchQuery): Record<string, string | number> {
+    const query: Record<string, string | number> = {
+      limit: Math.min(Math.max(q.limit ?? 25, 1), 25),
+      sort_by: 'timestamp',
+      sort_order: 'desc',
+    };
+    if (q.content) query.content = q.content;
+    if (q.channel_id) query.channel_id = q.channel_id;
+    if (q.author_id) query.author_id = q.author_id;
+    if (q.after) query.after = q.after;
+    if (q.before) query.before = q.before;
+    if (q.attachment_filename) query.attachment_filename = q.attachment_filename;
+    if (q.has) query.has = q.has;
+    if (q.offset) query.offset = q.offset;
+    return query;
+  }
+
+  async searchGuild(guildId: string, q: DiscordSearchQuery): Promise<DiscordSearchResponse> {
+    return this.request<DiscordSearchResponse>('GET', Routes.guildMessagesSearch(guildId), {
+      query: this.searchQuery(q),
+    });
+  }
+
+  async searchChannel(channelId: string, q: DiscordSearchQuery): Promise<DiscordSearchResponse> {
+    return this.request<DiscordSearchResponse>(
+      'GET',
+      routePath(`/channels/${channelId}/messages/search`),
+      { query: this.searchQuery(q) },
+    );
   }
 
   /** Explicit send. The caller must already have passed the local send gates. */

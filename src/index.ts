@@ -65,10 +65,10 @@ async function main(): Promise<void> {
   ensureApiToken(cfg);
 
   const db = new ArchiveDb(cfg.dbPath);
-  const service = new ArchiveService(db);
   const mode = cfg.userToken ? 'user' : 'bot';
   const token = mode === 'user' ? cfg.userToken : cfg.discordToken;
   const api = new DiscordApi(token || 'offline', mode);
+  const service = new ArchiveService(db, api, cfg);
   const syncer = new Syncer(cfg, db, api);
   const sendGate = new SendGate(cfg, api);
 
@@ -113,7 +113,9 @@ async function main(): Promise<void> {
     console.log(`[ssh] command example: ssh -p ${ssh.port} archivist@<this-host> stats`);
   }
 
-  if (!offline) {
+  if (cfg.onDemand) {
+    console.log('[sync] on-demand mode: no backfill, no polling; /messages queries Discord live');
+  } else if (!offline) {
     console.log(
       `[sync] backfill starts now (poll ${cfg.pollMs}ms, backfillDays=${cfg.backfillDays || 'all'})`,
     );

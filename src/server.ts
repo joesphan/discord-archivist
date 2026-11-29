@@ -125,6 +125,7 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
           auth_required: Boolean(cfg.apiToken),
           mode: api.mode,
           send_enabled: cfg.allowSend,
+          on_demand: cfg.onDemand,
         });
         return;
       }
@@ -138,6 +139,7 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
         json(res, 200, {
           service: 'discord-archivist',
           version: cfg.version,
+          on_demand: cfg.onDemand,
           endpoints: {
             search: '/messages?q=<text>&limit=20',
             list: '/messages?channel_id=<id>&limit=50',
@@ -212,6 +214,7 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
           ok: true,
           mode: api.mode,
           send_enabled: cfg.allowSend,
+          on_demand: cfg.onDemand,
           ...service.stats(),
           sync: syncer.getStatus(),
         });
@@ -224,6 +227,13 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
       }
 
       if (req.method === 'POST' && path === '/sync') {
+        if (cfg.onDemand) {
+          json(res, 409, {
+            ok: false,
+            error: 'on-demand mode: backfill and polling are disabled; use /messages to query Discord',
+          });
+          return;
+        }
         let body: { channel_id?: string } = {};
         const raw = await readBody(req).catch(() => '');
         if (raw) {
@@ -258,27 +268,45 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
         const limit = Math.min(Math.max(numberParam(url, 'limit', 50), 1), 500);
         const offset = Math.max(numberParam(url, 'offset', 0), 0);
         const channelId = url.searchParams.get('channel_id') ?? undefined;
-        const result = q
-          ? service.search({
-              query: q,
-              channelId,
-              guildId: url.searchParams.get('guild_id') ?? undefined,
-              authorId: url.searchParams.get('author_id') ?? undefined,
-              after: url.searchParams.get('after') ?? undefined,
-              before: url.searchParams.get('before') ?? undefined,
-              limit,
-              offset,
-            })
-          : service.list({
-              channelId,
-              guildId: url.searchParams.get('guild_id') ?? undefined,
-              authorId: url.searchParams.get('author_id') ?? undefined,
-              after: url.searchParams.get('after') ?? undefined,
-              before: url.searchParams.get('before') ?? undefined,
-              order: url.searchParams.get('order') === 'asc' ? 'asc' : 'desc',
-              limit,
-              offset,
-            });
+        const useLive = cfg.onDemand && (Boolean(q) || Boolean(channelId));
+        const result = useLive
+          ? q
+            ? await service.searchLive({
+                query: q,
+                channelId,
+                guildId: url.searchParams.get('guild_id') ?? undefined,
+                authorId: url.searchParams.get('author_id') ?? undefined,
+                after: url.searchParams.get('after') ?? undefined,
+                before: url.searchParams.get('before') ?? undefined,
+                limit,
+                offset,
+              })
+            : await service.listLive(channelId!, {
+                limit,
+                before: url.searchParams.get('before') ?? undefined,
+                after: url.searchParams.get('after') ?? undefined,
+              })
+          : q
+            ? service.search({
+                query: q,
+                channelId,
+                guildId: url.searchParams.get('guild_id') ?? undefined,
+                authorId: url.searchParams.get('author_id') ?? undefined,
+                after: url.searchParams.get('after') ?? undefined,
+                before: url.searchParams.get('before') ?? undefined,
+                limit,
+                offset,
+              })
+            : service.list({
+                channelId,
+                guildId: url.searchParams.get('guild_id') ?? undefined,
+                authorId: url.searchParams.get('author_id') ?? undefined,
+                after: url.searchParams.get('after') ?? undefined,
+                before: url.searchParams.get('before') ?? undefined,
+                order: url.searchParams.get('order') === 'asc' ? 'asc' : 'desc',
+                limit,
+                offset,
+              });
 
         const format = url.searchParams.get('format');
         if (format === 'md') {
@@ -327,7 +355,9 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
           return;
         }
         const chat = url.searchParams.get('chat') ?? undefined;
-        const matches = service.resolveFiles(chat, file, numberParam(url, 'limit', 25));
+        const matches = cfg.onDemand
+          ? await service.resolveFilesLive(chat, file, numberParam(url, 'limit', 25))
+          : service.resolveFiles(chat, file, numberParam(url, 'limit', 25));
         json(res, 200, {
           ok: true,
           count: matches.length,
@@ -345,6 +375,19 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
       const attContentMatch = /^\/attachments\/([^/]+)\/content$/.exec(path);
       if (req.method === 'GET' && attContentMatch) {
         const id = decodeURIComponent(attContentMatch[1]!);
+        if (cfg.onDemand) {
+          try {
+            await service.ensureAttachment(id);
+          } catch (err) {
+            json(res, 410, {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+              attachment_id: id,
+              detail: 'on-demand download failed; the Discord URL may have expired',
+            });
+            return;
+          }
+        }
         const row = service.db.getAttachment(id);
         if (!row) {
           json(res, 404, { ok: false, error: 'attachment not found' });

@@ -23,6 +23,8 @@ export interface Config {
   sendAllowlist: string[];
   sendRatePerMin: number;
   sendAuditFile: string;
+  onDemand: boolean;
+  onDemandScan: number;
   pollMs: number;
   backfillDays: number;
   backfillMaxMessages: number;
@@ -112,6 +114,8 @@ export function loadConfig(): Config {
     sendAllowlist: list('SEND_ALLOWLIST'),
     sendRatePerMin: Math.max(1, int('SEND_RATE_PER_MIN', 5)),
     sendAuditFile: join(dataDir, 'send-audit.jsonl'),
+    onDemand: process.env.ONDEMAND === '1',
+    onDemandScan: Math.max(0, int('ONDEMAND_SCAN_MESSAGES', 500)),
     pollMs: Math.max(2000, int('POLL_MS', userToken ? 30_000 : 15_000)),
     backfillDays: Math.max(0, int('BACKFILL_DAYS', 0)),
     backfillMaxMessages: Math.max(0, int('BACKFILL_MAX_MESSAGES', 0)),
