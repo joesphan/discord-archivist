@@ -36,11 +36,34 @@ Deleted messages are kept (this is an archive). With `ENABLE_GATEWAY=1` and the
 Message Content intent enabled in the developer portal, edits/deletes are
 captured live too.
 
+### User-account mode (optional, read-only by default)
+
+A bot cannot see your DMs or servers it was never invited to. If you set
+`DISCORD_USER_TOKEN`, the service switches to that account over **REST only**:
+
+- It sees exactly what you see: every guild/channel/thread and every DM/group DM.
+- No gateway connection, so there is no online presence, no member-list entry,
+  no typing indicator, and it never reacts to Discord events.
+- Sending is off unless `ALLOW_SEND=1`, and every send must carry
+  `"confirm": true` from a local agent. There is no path from a Discord message
+  to an outbound message; responses only happen when an agent explicitly asks.
+- Sends are rate-limited (`SEND_RATE_PER_MIN`) and appended to
+  `data/send-audit.jsonl` (hash, channel, message id).
+
+**Risk:** Discord's Terms prohibit automating normal user accounts ("self-bots").
+Using this mode can get the account terminated. There is no technical
+"invisibility": REST traffic still originates from the account. This project
+does not extract tokens from the Discord client; you supply the token in `.env`
+and accept the risk. If that trade is unacceptable, use bot mode or import an
+official data export instead.
+
+`GET /health` reports `mode` (`bot`/`user`) and `send_enabled`.
+
 ### Honest limits
 
 - A bot only sees servers it was invited to and channels it has permission for.
-  Your **personal DMs are invisible** to a bot. Indexing those would require a
-  user self-bot, which violates Discord's ToS; this project does not do that.
+  Your **personal DMs are invisible** to a bot. User-account mode above can see
+  them, at the cost of a ToS/ban risk; this project never extracts the token.
 - Without the privileged Message Content intent, live gateway events arrive with
   empty content. REST backfill/polling is unaffected, which is why polling is
   the default.
@@ -97,6 +120,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `GET /files/<sha256>` | Raw bytes by hash |
 | `GET /export?channel_id=<id>` | NDJSON channel dump |
 | `POST /sync` `{"channel_id":"..."}` | Trigger indexing |
+| `POST /send` `{channel_id,content,reply_to?,confirm:true}` | Agent-initiated send (off by default) |
 | `GET /stats`, `GET /sync/status`, `GET /health` | Health/counters |
 | `GET /openapi.json` | Machine-readable surface |
 
@@ -130,6 +154,7 @@ ssh -p 2223 archivist@192.168.0.12 search "fuel pump" --limit 5
 ssh -p 2223 archivist@192.168.0.12 pull "general" "KLEpic.rar" > KLEpic.rar
 ssh -p 2223 archivist@192.168.0.12 cat <attachment_id> > file.bin
 ssh -p 2223 archivist@192.168.0.12 export 1356732771325968630 > channel.jsonl
+ssh -p 2223 archivist@192.168.0.12 send <channel_id> "message" --yes
 ```
 
 `pull <chat> <file>` resolves by channel/thread name + filename substring. If it
@@ -147,6 +172,7 @@ Port 2222 is the default; this machine uses **2223** because 2222 is taken.
 node bin/archivist.mjs search "igniter" --limit 10
 node bin/archivist.mjs pull "general" "KLEpic.rar" --out ./KLEpic.rar
 node bin/archivist.mjs export 1356732771325968630 --out channel.jsonl
+node bin/archivist.mjs send <channel_id> "message" --yes
 ```
 
 Configuration: `ARCHIVIST_URL` (default `http://127.0.0.1:8787`),
@@ -160,7 +186,8 @@ claude mcp add --scope user discord-archivist -- node "<ABS>/dist/mcp.js"
 
 Tools: `discord_search`, `discord_list_messages`, `discord_get_message`,
 `discord_list_channels`, `discord_list_attachments`, `discord_resolve_file`,
-`discord_fetch_attachment`, `discord_stats`, `discord_sync`.
+`discord_fetch_attachment`, `discord_stats`, `discord_sync`,
+`discord_send_message` (requires `ALLOW_SEND=1` + `confirm:true`).
 
 `discord_fetch_attachment` writes the file locally and returns its path, so the
 calling agent can read it with its normal file tools. Set `ARCHIVIST_URL` for a
@@ -173,6 +200,10 @@ Copy `.env.example` to `.env`.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `DISCORD_TOKEN` | — | Bot token; falls back to `../clankerchat/.env` |
+| `DISCORD_USER_TOKEN` | — | User-account mode (see ToS warning); wins over bot token |
+| `ALLOW_SEND` | `0` | Enables agent-initiated sends |
+| `SEND_ALLOWLIST` | — | Comma-separated channel ids allowed for sends |
+| `SEND_RATE_PER_MIN` | `5` | Send rate limit |
 | `DATA_DIR` | `./data` | SQLite + attachment store |
 | `HOST` / `PORT` | `0.0.0.0` / `8787` | HTTP bind |
 | `API_TOKEN` | auto | Bearer token; generated for non-loopback binds |

@@ -4,11 +4,15 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Config } from './env.js';
 import type { ArchiveService } from './service.js';
 import type { Syncer } from './sync.js';
+import type { DiscordApi } from './discord.js';
+import { SendError, type SendGate } from './send.js';
 
 export interface ApiDeps {
   cfg: Config;
   service: ArchiveService;
   syncer: Syncer;
+  api: DiscordApi;
+  sendGate: SendGate;
 }
 
 export interface ApiServer {
@@ -38,6 +42,23 @@ function tokenMatches(expected: string, provided: string | null): boolean {
   const a = hash(expected);
   const b = hash(provided);
   return timingSafeEqual(a, b);
+}
+
+interface SendBody {
+  channel_id: string;
+  content: string;
+  reply_to: string | undefined;
+  confirm: boolean;
+}
+
+function readSendBody(value: unknown): SendBody | null {
+  if (!value || typeof value !== 'object') return null;
+  if (!('channel_id' in value) || typeof value.channel_id !== 'string') return null;
+  if (!('content' in value) || typeof value.content !== 'string') return null;
+  const reply =
+    'reply_to' in value && typeof value.reply_to === 'string' ? value.reply_to : undefined;
+  const confirm = 'confirm' in value && value.confirm === true;
+  return { channel_id: value.channel_id, content: value.content, reply_to: reply, confirm };
 }
 
 function bearer(req: IncomingMessage, url: URL): string | null {
@@ -88,7 +109,7 @@ function markdown(messages: Array<Record<string, unknown>>): string {
   return out.join('\n');
 }
 
-export function createApiServer({ cfg, service, syncer }: ApiDeps): ApiServer {
+export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps): ApiServer {
   const startedAt = Date.now();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -102,6 +123,8 @@ export function createApiServer({ cfg, service, syncer }: ApiDeps): ApiServer {
           version: cfg.version,
           uptime_s: Math.round((Date.now() - startedAt) / 1000),
           auth_required: Boolean(cfg.apiToken),
+          mode: api.mode,
+          send_enabled: cfg.allowSend,
         });
         return;
       }
@@ -127,6 +150,7 @@ export function createApiServer({ cfg, service, syncer }: ApiDeps): ApiServer {
             file_by_sha: '/files/<sha256>',
             export: '/export?channel_id=<id>&format=jsonl',
             sync: 'POST /sync',
+            send: 'POST /send {channel_id, content, reply_to?, confirm:true}',
           },
           ssh: {
             enabled: cfg.sshEnabled,
@@ -142,8 +166,55 @@ export function createApiServer({ cfg, service, syncer }: ApiDeps): ApiServer {
         return;
       }
 
+      if (req.method === 'POST' && path === '/send') {
+        if (!cfg.allowSend) {
+          json(res, 403, {
+            ok: false,
+            error: 'send disabled: set ALLOW_SEND=1 and restart',
+          });
+          return;
+        }
+        const raw = await readBody(req);
+        let parsed: unknown;
+        try {
+          parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+          json(res, 400, { ok: false, error: 'invalid JSON body' });
+          return;
+        }
+        const body = readSendBody(parsed);
+        if (!body) {
+          json(res, 400, { ok: false, error: 'channel_id and content are required' });
+          return;
+        }
+        if (!body.confirm) {
+          json(res, 400, {
+            ok: false,
+            error: 'explicit confirmation required: pass "confirm": true',
+          });
+          return;
+        }
+        try {
+          const sent = await sendGate.send(body.channel_id, body.content, body.reply_to);
+          json(res, 200, { ok: true, sent });
+        } catch (err) {
+          if (err instanceof SendError) {
+            json(res, err.status, { ok: false, error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       if (req.method === 'GET' && path === '/stats') {
-        json(res, 200, { ok: true, ...service.stats(), sync: syncer.getStatus() });
+        json(res, 200, {
+          ok: true,
+          mode: api.mode,
+          send_enabled: cfg.allowSend,
+          ...service.stats(),
+          sync: syncer.getStatus(),
+        });
         return;
       }
 
@@ -433,6 +504,12 @@ function openApi(cfg: Config): Record<string, unknown> {
       '/files/{sha256}': { get: { summary: 'Raw bytes by content hash' } },
       '/export': { get: { summary: 'NDJSON export of one channel' } },
       '/sync': { post: { summary: 'Trigger a sync pass (optionally one channel)' } },
+      '/send': {
+        post: {
+          summary:
+            'Send one message as the authenticated account; requires ALLOW_SEND=1 and confirm:true',
+        },
+      },
     },
   };
 }

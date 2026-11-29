@@ -9,6 +9,7 @@ import { DiscordApi } from './discord.js';
 import { Syncer } from './sync.js';
 import { createApiServer } from './server.js';
 import { startSshServer, type SshServer } from './ssh.js';
+import { SendGate } from './send.js';
 
 const LOOPBACK: Record<string, true> = { '127.0.0.1': true, '::1': true, localhost: true };
 
@@ -65,10 +66,13 @@ async function main(): Promise<void> {
 
   const db = new ArchiveDb(cfg.dbPath);
   const service = new ArchiveService(db);
-  const api = new DiscordApi(cfg.discordToken || 'offline');
+  const mode = cfg.userToken ? 'user' : 'bot';
+  const token = mode === 'user' ? cfg.userToken : cfg.discordToken;
+  const api = new DiscordApi(token || 'offline', mode);
   const syncer = new Syncer(cfg, db, api);
+  const sendGate = new SendGate(cfg, api);
 
-  const offline = cfg.offline || !cfg.discordToken;
+  const offline = cfg.offline || !token;
   if (offline) {
     console.warn(
       cfg.discordToken
@@ -77,15 +81,23 @@ async function main(): Promise<void> {
     );
   } else {
     const me = await api.me();
-    console.log(`[discord] ${me.username} (${me.id})`);
+    if (mode === 'user' && me.bot) {
+      throw new Error('DISCORD_USER_TOKEN is a bot token; put a user account token or unset it');
+    }
+    console.log(`[discord] mode=${mode} as ${me.username} (${me.id})`);
     const guilds = await api.guilds();
     console.log(`[discord] guilds: ${guilds.map((g) => g.name).join(', ') || '(none)'}`);
+    if (mode === 'user') {
+      console.warn(
+        '[discord] user-token mode: REST only, no gateway/presence. Automated user accounts violate Discord ToS; ban risk is yours.',
+      );
+    }
     if (guilds.length === 0) {
-      console.warn('[discord] bot is in no guilds; invite it to a server to index messages');
+      console.warn('[discord] account is in no guilds; DMs alone will still be indexed');
     }
   }
 
-  const http = createApiServer({ cfg, service, syncer });
+  const http = createApiServer({ cfg, service, syncer, api, sendGate });
   const port = await http.listen();
   console.log(`[api] listening on ${cfg.host}:${port}`);
   for (const url of lanUrls(port)) console.log(`[api] LAN: ${url}`);
@@ -97,7 +109,7 @@ async function main(): Promise<void> {
 
   let ssh: SshServer | null = null;
   if (cfg.sshEnabled) {
-    ssh = await startSshServer({ cfg, service, syncer });
+    ssh = await startSshServer({ cfg, service, syncer, sendGate });
     console.log(`[ssh] command example: ssh -p ${ssh.port} archivist@<this-host> stats`);
   }
 

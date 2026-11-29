@@ -213,6 +213,30 @@ async function main() {
       return;
     }
 
+    case 'send': {
+      const [channel, ...words] = positional;
+      const content = words.join(' ').trim();
+      if (!channel || !content) {
+        throw new Error('usage: archivist send <channel_id> "<text>" [--reply <message_id>] --yes');
+      }
+      if (!flags.has('yes')) {
+        console.error('refusing to send without --yes (explicit human confirmation)');
+        process.exitCode = 2;
+        return;
+      }
+      const payload = await callJson('/send', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel_id: channel,
+          content,
+          reply_to: flags.get('reply'),
+          confirm: true,
+        }),
+      });
+      console.log(JSON.stringify(payload, null, 2));
+      return;
+    }
+
     case 'sync': {
       const channel = positional[0];
       const payload = await callJson('/sync', {
@@ -236,6 +260,7 @@ async function main() {
   archivist pull <chat> <file> [--out path]
   archivist cat <attachment_id|sha256> [--out path]
   archivist export <channel_id> [--out file]
+  archivist send <channel_id> "<text>" [--reply <message_id>] --yes
   archivist sync [channel_id]
 
 Env: ARCHIVIST_URL (default ${BASE}), ARCHIVIST_TOKEN or data/api-token.

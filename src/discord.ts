@@ -2,6 +2,8 @@ import { REST, Routes } from 'discord.js';
 import type { RESTGetAPIGuildChannelsResult, RESTGetAPIGuildThreadsResult } from 'discord-api-types/v10';
 import type { DiscordAttachment, DiscordMessage } from './db.js';
 
+export type AuthMode = 'bot' | 'user';
+
 export interface ApiUser {
   id: string;
   username: string;
@@ -37,9 +39,24 @@ export const TEXT_CHANNEL_TYPES = new Set([0, 1, 3, 5, 10, 11, 12, 15, 16]);
 export const FORUM_CHANNEL_TYPES = new Set([15, 16]);
 export const THREAD_TYPES = new Set([10, 11, 12]);
 
+interface RequestOptions {
+  query?: Record<string, string | number | boolean>;
+  body?: unknown;
+}
+
 // discord.js returns `unknown` for generic routes. One boundary, one assertion.
 function as<T>(value: unknown): T {
   return value as T;
+}
+
+class DiscordHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'DiscordHttpError';
+  }
 }
 
 export function httpStatus(err: unknown): number | undefined {
@@ -49,27 +66,105 @@ export function httpStatus(err: unknown): number | undefined {
   return undefined;
 }
 
-export class DiscordApi {
-  readonly rest: REST;
+async function delay(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
 
-  constructor(token: string) {
-    this.rest = new REST({ version: '10', retries: 3 }).setToken(token);
+/**
+ * Discord REST client with two auth modes.
+ *
+ * `bot`  — normal bot token, discord.js handles rate limits.
+ * `user` — a user account token over plain REST. No gateway connection means
+ *          no presence/member entry; requests still come from the account and
+ *          Discord's ToS does not permit automated user accounts. Read-only
+ *          unless the caller explicitly asks to send.
+ */
+export class DiscordApi {
+  readonly mode: AuthMode;
+  private readonly rest: REST | null;
+  private readonly token: string;
+
+  constructor(token: string, mode: AuthMode = 'bot') {
+    this.mode = mode;
+    this.token = token;
+    this.rest = mode === 'bot' ? new REST({ version: '10', retries: 3 }).setToken(token) : null;
+  }
+
+  private async request<T>(
+    method: 'GET' | 'POST',
+    route: `/${string}`,
+    opts: RequestOptions = {},
+  ): Promise<T> {
+    if (this.rest) {
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(opts.query ?? {})) {
+        query.set(key, String(value));
+      }
+      const hasQuery = query.size > 0;
+      const data =
+        method === 'GET'
+          ? await this.rest.get(route, hasQuery ? { query } : {})
+          : await this.rest.post(route, { body: opts.body, ...(hasQuery ? { query } : {}) });
+      return as<T>(data);
+    }
+    return this.userRequest<T>(method, route, opts);
+  }
+
+  private async userRequest<T>(
+    method: 'GET' | 'POST',
+    route: `/${string}`,
+    opts: RequestOptions,
+  ): Promise<T> {
+    const url = new URL(`https://discord.com/api/v10${route}`);
+    for (const [key, value] of Object.entries(opts.query ?? {})) {
+      url.searchParams.set(key, String(value));
+    }
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const res = await fetch(url, {
+        method,
+        headers: {
+          authorization: this.token,
+          ...(opts.body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      });
+
+      if (res.status === 429) {
+        const retry = as<{ retry_after?: number }>(await res.json().catch(() => ({})));
+        await delay(Math.max(0.2, retry.retry_after ?? 1) * 1000 + 100);
+        continue;
+      }
+      if (res.status >= 500 && attempt < 3) {
+        await delay(500 * 2 ** attempt);
+        continue;
+      }
+      if (!res.ok) {
+        const text = await res.text();
+        throw new DiscordHttpError(res.status, `${res.status} ${res.statusText}: ${text.slice(0, 300)}`);
+      }
+      if (res.status === 204) return undefined as T;
+      return as<T>(await res.json());
+    }
+    throw new DiscordHttpError(429, 'rate limited: retries exhausted');
   }
 
   async me(): Promise<ApiUser> {
-    return as<ApiUser>(await this.rest.get(Routes.user()));
+    return this.request<ApiUser>('GET', Routes.user());
   }
 
   async guilds(): Promise<ApiGuild[]> {
-    return as<ApiGuild[]>(await this.rest.get(Routes.userGuilds()));
+    return this.request<ApiGuild[]>('GET', Routes.userGuilds());
   }
 
   async guildChannels(guildId: string): Promise<ApiChannel[]> {
-    return as<RESTGetAPIGuildChannelsResult>(await this.rest.get(Routes.guildChannels(guildId)));
+    return this.request<RESTGetAPIGuildChannelsResult>('GET', Routes.guildChannels(guildId));
   }
 
   async activeThreads(guildId: string): Promise<ApiChannel[]> {
-    const page = as<RESTGetAPIGuildThreadsResult>(await this.rest.get(Routes.guildActiveThreads(guildId)));
+    const page = await this.request<RESTGetAPIGuildThreadsResult>('GET', Routes.guildActiveThreads(guildId));
     return page.threads as ApiChannel[];
   }
 
@@ -77,11 +172,11 @@ export class DiscordApi {
     const out: ApiChannel[] = [];
     let before: string | undefined;
     for (let page = 0; page < 50; page += 1) {
-      const query = new URLSearchParams();
-      if (before) query.set('before', before);
-      const data = as<ApiThreadsPage>(
-        await this.rest.get(Routes.channelThreads(channelId, kind), { query }),
-      );
+      const query: Record<string, string> = {};
+      if (before) query.before = before;
+      const data = await this.request<ApiThreadsPage>('GET', Routes.channelThreads(channelId, kind), {
+        query,
+      });
       out.push(...(data.threads ?? []));
       if (!data.has_more || !data.threads?.length) break;
       const last = data.threads[data.threads.length - 1];
@@ -92,21 +187,37 @@ export class DiscordApi {
   }
 
   async dmChannels(): Promise<ApiChannel[]> {
-    return as<ApiChannel[]>(await this.rest.get(Routes.userChannels()));
+    return this.request<ApiChannel[]>('GET', Routes.userChannels());
   }
 
   async channel(channelId: string): Promise<ApiChannel> {
-    return as<ApiChannel>(await this.rest.get(Routes.channel(channelId)));
+    return this.request<ApiChannel>('GET', Routes.channel(channelId));
   }
 
   async messages(
     channelId: string,
     opts: { before?: string; after?: string; limit?: number } = {},
   ): Promise<DiscordMessage[]> {
-    const query = new URLSearchParams({ limit: String(opts.limit ?? 100) });
-    if (opts.before) query.set('before', opts.before);
-    if (opts.after) query.set('after', opts.after);
-    return as<DiscordMessage[]>(await this.rest.get(Routes.channelMessages(channelId), { query }));
+    const query: Record<string, string | number> = { limit: opts.limit ?? 100 };
+    if (opts.before) query.before = opts.before;
+    if (opts.after) query.after = opts.after;
+    return this.request<DiscordMessage[]>('GET', Routes.channelMessages(channelId), { query });
+  }
+
+  /** Explicit send. The caller must already have passed the local send gates. */
+  async sendMessage(
+    channelId: string,
+    payload: { content: string; replyTo?: string },
+  ): Promise<{ id: string; channel_id: string }> {
+    const body: Record<string, unknown> = { content: payload.content };
+    if (payload.replyTo) {
+      body.message_reference = { message_id: payload.replyTo, fail_if_not_exists: false };
+    }
+    return this.request<{ id: string; channel_id: string }>(
+      'POST',
+      Routes.channelMessages(channelId),
+      { body },
+    );
   }
 }
 

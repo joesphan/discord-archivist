@@ -13,6 +13,7 @@ import type { ParsedKey, ServerChannel } from 'ssh2';
 import type { Config } from './env.js';
 import type { ArchiveService } from './service.js';
 import type { Syncer } from './sync.js';
+import { SendError, type SendGate } from './send.js';
 
 const { Server, utils } = ssh2;
 
@@ -20,6 +21,7 @@ interface Deps {
   cfg: Config;
   service: ArchiveService;
   syncer: Syncer;
+  sendGate: SendGate;
 }
 
 export interface SshServer {
@@ -143,7 +145,7 @@ function fail(stream: ServerChannel, status: number, message: string): void {
   stream.end();
 }
 
-export async function startSshServer({ cfg, service, syncer }: Deps): Promise<SshServer> {
+export async function startSshServer({ cfg, service, syncer, sendGate }: Deps): Promise<SshServer> {
   const hostKey = ensureHostKey(cfg.sshHostKeyFile);
   const authorized = loadAuthorizedKeys(cfg.sshAuthorizedKeysFile);
   console.log(
@@ -199,7 +201,7 @@ export async function startSshServer({ cfg, service, syncer }: Deps): Promise<Ss
             return;
           }
           const argv = splitArgs(info.command);
-          void runCommand(argv, stream, { cfg, service, syncer }).catch((err: unknown) => {
+          void runCommand(argv, stream, { cfg, service, syncer, sendGate }).catch((err: unknown) => {
             const message = err instanceof Error ? err.stack ?? err.message : String(err);
             fail(stream, 1, `error: ${message}`);
           });
@@ -249,6 +251,7 @@ async function runCommand(argv: string[], stream: ServerChannel, deps: Deps): Pr
   cat <attachment_id|sha256>    # writes raw bytes to stdout
   export <channel_id>           # NDJSON to stdout
   sync [channel_id]
+  send <channel_id> "<text>" --yes [--reply <message_id>]
 
 Examples:
   ssh -p ${cfg.sshPort} archivist@host search "fuel pump" --limit 5
@@ -395,6 +398,27 @@ Examples:
       }
       stream.exit(0);
       stream.end();
+      return;
+    }
+
+    case 'send': {
+      const [channel, ...words] = args.positional;
+      const content = words.join(' ').trim();
+      if (!channel || !content) {
+        return fail(stream, 2, 'usage: send <channel_id> "<text>" --yes [--reply <message_id>]');
+      }
+      if (args.flags.get('yes') !== 'true') {
+        return fail(stream, 2, 'refusing to send without --yes (explicit human confirmation)');
+      }
+      try {
+        const sent = await deps.sendGate.send(channel, content, args.flags.get('reply'));
+        jsonOut(stream, { ok: true, sent });
+        stream.exit(0);
+        stream.end();
+      } catch (err) {
+        if (err instanceof SendError) return fail(stream, err.status, err.message);
+        throw err;
+      }
       return;
     }
 

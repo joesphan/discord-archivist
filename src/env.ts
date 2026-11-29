@@ -6,6 +6,7 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export interface Config {
   discordToken: string;
+  userToken: string;
   dataDir: string;
   dbPath: string;
   filesDir: string;
@@ -18,6 +19,10 @@ export interface Config {
   sshPort: number;
   sshAuthorizedKeysFile: string;
   sshHostKeyFile: string;
+  allowSend: boolean;
+  sendAllowlist: string[];
+  sendRatePerMin: number;
+  sendAuditFile: string;
   pollMs: number;
   backfillDays: number;
   backfillMaxMessages: number;
@@ -86,8 +91,10 @@ export function loadConfig(): Config {
 
   const dataDir = resolve(ROOT, process.env.DATA_DIR || 'data');
   const offline = process.env.ARCHIVIST_OFFLINE === '1';
+  const userToken = (process.env.DISCORD_USER_TOKEN ?? '').trim();
   return {
     discordToken: (process.env.DISCORD_TOKEN ?? '').trim(),
+    userToken,
     dataDir,
     dbPath: join(dataDir, 'archive.db'),
     filesDir: join(dataDir, 'files'),
@@ -101,7 +108,11 @@ export function loadConfig(): Config {
     sshAuthorizedKeysFile:
       process.env.SSH_AUTHORIZED_KEYS || join(dataDir, 'authorized_keys'),
     sshHostKeyFile: process.env.SSH_HOST_KEY || join(dataDir, 'ssh_host_ed25519_key'),
-    pollMs: Math.max(2000, int('POLL_MS', 15_000)),
+    allowSend: process.env.ALLOW_SEND === '1',
+    sendAllowlist: list('SEND_ALLOWLIST'),
+    sendRatePerMin: Math.max(1, int('SEND_RATE_PER_MIN', 5)),
+    sendAuditFile: join(dataDir, 'send-audit.jsonl'),
+    pollMs: Math.max(2000, int('POLL_MS', userToken ? 30_000 : 15_000)),
     backfillDays: Math.max(0, int('BACKFILL_DAYS', 0)),
     backfillMaxMessages: Math.max(0, int('BACKFILL_MAX_MESSAGES', 0)),
     maxAttachBytes: Math.max(0, int('MAX_ATTACH_MB', 100)) * 1024 * 1024,

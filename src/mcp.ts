@@ -160,6 +160,30 @@ server.tool(
 );
 
 server.tool(
+  'discord_send_message',
+  'Send a message as the authenticated account. Use ONLY when the human explicitly asked you to send this exact text to this channel. Requires ALLOW_SEND=1 on the service and confirm:true; the service audits every send.',
+  {
+    channel_id: z.string().describe('DM or channel id'),
+    content: z.string().min(1).max(2000),
+    reply_to: z.string().optional().describe('Message id to reply to'),
+    confirm: z.boolean().describe('Must be true; the service rejects anything else'),
+  },
+  async ({ channel_id, content, reply_to, confirm }) => {
+    const res = await fetch(`${baseUrl}/send`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ channel_id, content, reply_to, confirm }),
+    });
+    const body = await res.text();
+    if (!res.ok) throw new Error(`${res.status}: ${body.slice(0, 500)}`);
+    return text(JSON.parse(body) as unknown);
+  },
+);
+
+server.tool(
   'discord_stats',
   'Archive counters (messages, files, channels, date range) and live sync status.',
   {},

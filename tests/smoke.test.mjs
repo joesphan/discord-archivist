@@ -15,6 +15,7 @@ const { ArchiveDb, toFtsQuery } = await import('../dist/db.js');
 const { ArchiveService } = await import('../dist/service.js');
 const { DiscordApi } = await import('../dist/discord.js');
 const { Syncer } = await import('../dist/sync.js');
+const { SendGate } = await import('../dist/send.js');
 const { createApiServer } = await import('../dist/server.js');
 
 function fixture() {
@@ -108,14 +109,16 @@ test('HTTP API: auth, search, resolve, file bytes', async () => {
   cfg.port = 0;
   const db = fixture();
   const service = new ArchiveService(db);
-  const syncer = new Syncer(cfg, db, new DiscordApi('offline'));
+  const api = new DiscordApi('offline', 'bot');
+  const syncer = new Syncer(cfg, db, api);
+  const sendGate = new SendGate(cfg, api);
 
   const dir = mkdtempSync(join(tmpdir(), 'discord-archivist-file-'));
   const filePath = join(dir, 'fuel-pump-log.txt');
   writeFileSync(filePath, 'hello world\n');
   db.completeAttachment('a1', { sha256: 'a'.repeat(64), path: filePath });
 
-  const http = createApiServer({ cfg, service, syncer });
+  const http = createApiServer({ cfg, service, syncer, api, sendGate });
   const port = await http.listen(0, '127.0.0.1');
   const base = `http://127.0.0.1:${port}`;
 
@@ -128,6 +131,22 @@ test('HTTP API: auth, search, resolve, file bytes', async () => {
     assert.equal(denied.status, 401);
 
     const headers = { authorization: 'Bearer test-token' };
+    const sendOff = await fetch(`${base}/send`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ channel_id: '200', content: 'hello', confirm: true }),
+    });
+    assert.equal(sendOff.status, 403);
+
+    cfg.allowSend = true;
+    const noConfirm = await fetch(`${base}/send`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ channel_id: '200', content: 'hello', confirm: false }),
+    });
+    assert.equal(noConfirm.status, 400);
+    cfg.allowSend = false;
+
     const stats = await fetch(`${base}/stats`, { headers });
     assert.equal(stats.status, 200);
     const statsBody = await stats.json();
