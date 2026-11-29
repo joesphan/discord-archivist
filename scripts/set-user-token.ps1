@@ -6,19 +6,28 @@
 # The token is read with Read-Host -AsSecureString (hidden input) and never
 # printed. It is written only to the gitignored .env file.
 param(
-    [switch]$Restart
+    [switch]$Restart,
+    [switch]$FromClipboard
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $envFile = Join-Path $repo '.env'
 
-$secure = Read-Host -AsSecureString 'Discord USER token (input hidden)'
-$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
-try {
-    $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr).Trim()
-} finally {
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+if ($FromClipboard) {
+    $token = (Get-Clipboard -Raw -ErrorAction Stop).Trim()
+    if (-not $token) { throw 'clipboard is empty' }
+    $token = $token -replace '^(?i)authorization:\s*', '' -replace '^(?i)bearer\s+', ''
+    $token = $token.Trim().Trim('"')
+    Write-Host 'using token from clipboard'
+} else {
+    $secure = Read-Host -AsSecureString 'Discord USER token (input hidden)'
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try {
+        $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr).Trim()
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
 }
 
 if (-not $token) {

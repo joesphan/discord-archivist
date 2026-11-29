@@ -64,7 +64,9 @@ powershell -ExecutionPolicy Bypass -File scripts\set-user-token.ps1 -Restart
 ```
 
 The script hides input, calls `/users/@me` to verify the token, refuses bot
-tokens, and writes `DISCORD_USER_TOKEN=` into the gitignored `.env`. The token
+tokens, and writes `DISCORD_USER_TOKEN=` into the gitignored `.env`. Add
+`-FromClipboard` to read the token from the clipboard instead of prompting
+(useful when an agent runs it); the token is still never echoed. The token
 itself is whatever `authorization` header your logged-in Discord session sends
 (DevTools → Network → any `discord.com/api` request) — it grants full account
 access, so treat it as a password. Editing `.env` by hand works too; restart the
