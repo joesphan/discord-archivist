@@ -36,7 +36,13 @@ export interface DiscordMessage {
   mentions?: Array<{ id: string }>;
   attachments?: DiscordAttachment[];
   referenced_message?: { id: string } | null;
-  thread?: { id: string } | null;
+  thread?: {
+    id: string;
+    type?: number;
+    name?: string | null;
+    parent_id?: string | null;
+    thread_metadata?: { archived?: boolean };
+  } | null;
   message_reference?: { message_id?: string; channel_id?: string; guild_id?: string } | null;
 }
 
@@ -497,6 +503,10 @@ export class ArchiveDb {
       return this.stmt('SELECT * FROM channels WHERE guild_id = ? ORDER BY name').all(guildId);
     }
     return this.stmt('SELECT * FROM channels ORDER BY guild_id, name').all();
+  }
+
+  listThreadChannels(): ChannelRow[] {
+    return this.all<ChannelRow>('SELECT * FROM channels WHERE type IN (10, 11, 12) ORDER BY id');
   }
 
   getChannel(channelId: string): ChannelRow | null {

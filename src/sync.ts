@@ -161,20 +161,42 @@ export class Syncer {
         if (!TEXT_CHANNEL_TYPES.has(ch.type)) continue;
         add(ch, guild.id);
       }
-      try {
-        for (const t of await this.api.activeThreads(guild.id)) add(t, guild.id);
-      } catch (err) {
-        console.error(`[sync] active threads ${guild.name}: ${errorText(err)}`);
-      }
-      for (const ch of channels) {
-        if (ch.type !== 0 && !FORUM_CHANNEL_TYPES.has(ch.type)) continue;
+      if (this.api.mode === 'bot') {
         try {
-          for (const t of await this.api.archivedThreads(ch.id, 'public')) add(t, guild.id);
+          for (const t of await this.api.activeThreads(guild.id)) add(t, guild.id);
         } catch (err) {
-          const st = httpStatus(err);
-          if (st !== 403 && st !== 404) {
-            console.error(`[sync] archived threads ${ch.name}: ${errorText(err)}`);
+          console.error(`[sync] active threads ${guild.name}: ${errorText(err)}`);
+        }
+        for (const ch of channels) {
+          if (ch.type !== 0 && !FORUM_CHANNEL_TYPES.has(ch.type)) continue;
+          try {
+            for (const t of await this.api.archivedThreads(ch.id, 'public')) add(t, guild.id);
+          } catch (err) {
+            const st = httpStatus(err);
+            if (st !== 403 && st !== 404) {
+              console.error(`[sync] archived threads ${ch.name}: ${errorText(err)}`);
+            }
           }
+        }
+      } else {
+        // User tokens get 403 "Only bots can use this endpoint" on the thread
+        // listing routes. Keep every thread already discovered (by the bot
+        // pass or a message's `thread` field) and sync it by id.
+        for (const row of this.db.listThreadChannels()) {
+          if (this.cfg.guildAllowlist.length > 0 && (!row.guild_id || !this.cfg.guildAllowlist.includes(row.guild_id))) {
+            continue;
+          }
+          add(
+            {
+              id: row.id,
+              type: row.type,
+              guild_id: row.guild_id ?? undefined,
+              name: row.name,
+              parent_id: row.parent_id,
+              thread_metadata: { archived: Boolean(row.archived) },
+            },
+            row.guild_id,
+          );
         }
       }
     }
@@ -273,6 +295,16 @@ export class Syncer {
         const m = { ...raw, guild_id: raw.guild_id ?? guildId };
         const result = this.db.insertMessage(m);
         if (result.inserted) inserted += 1;
+        if (m.thread?.id) {
+          this.db.upsertChannel({
+            id: m.thread.id,
+            guild_id: m.guild_id ?? guildId,
+            parent_id: m.channel_id,
+            type: m.thread.type ?? 11,
+            name: m.thread.name ?? null,
+            archived: m.thread.thread_metadata?.archived ?? false,
+          });
+        }
         for (const att of m.attachments ?? []) {
           const normalized = normalizeAttachment(att);
           this.db.insertAttachment(normalized, m.id, m.channel_id);

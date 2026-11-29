@@ -82,6 +82,11 @@ scheduled task afterwards.
 - Without the privileged Message Content intent, live gateway events arrive with
   empty content. REST backfill/polling is unaffected, which is why polling is
   the default.
+- In user-account mode Discord answers the thread-listing REST routes with
+  `403 Only bots can use this endpoint`. Threads already known from an earlier
+  bot pass keep syncing by id, and a newly seen parent message that carries a
+  `thread` object registers it, but forum posts with no such reference are not
+  discovered until a bot pass runs.
 - No self-hosted OCR/transcription: images, audio and video are stored and
   served as files, not interpreted.
 
