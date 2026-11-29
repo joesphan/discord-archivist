@@ -57,6 +57,19 @@ does not extract tokens from the Discord client; you supply the token in `.env`
 and accept the risk. If that trade is unacceptable, use bot mode or import an
 official data export instead.
 
+**Providing the token** (never paste it into chat or a commit):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\set-user-token.ps1 -Restart
+```
+
+The script hides input, calls `/users/@me` to verify the token, refuses bot
+tokens, and writes `DISCORD_USER_TOKEN=` into the gitignored `.env`. The token
+itself is whatever `authorization` header your logged-in Discord session sends
+(DevTools → Network → any `discord.com/api` request) — it grants full account
+access, so treat it as a password. Editing `.env` by hand works too; restart the
+scheduled task afterwards.
+
 `GET /health` reports `mode` (`bot`/`user`) and `send_enabled`.
 
 ### Honest limits
