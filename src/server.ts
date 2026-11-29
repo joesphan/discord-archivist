@@ -253,13 +253,17 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
       }
 
       if (req.method === 'GET' && path === '/guilds') {
-        json(res, 200, { ok: true, guilds: service.listGuilds() });
+        const guilds = cfg.onDemand ? await service.listGuildsLive() : service.listGuilds();
+        json(res, 200, { ok: true, guilds });
         return;
       }
 
       if (req.method === 'GET' && path === '/channels') {
         const guildId = url.searchParams.get('guild_id') ?? undefined;
-        json(res, 200, { ok: true, channels: service.listChannels(guildId) });
+        const channels = cfg.onDemand
+          ? await service.listChannelsLive(guildId)
+          : service.listChannels(guildId);
+        json(res, 200, { ok: true, channels });
         return;
       }
 

@@ -181,6 +181,43 @@ New-NetFirewallRule -DisplayName "discord-archivist" -Direction Inbound `
 
 Then from another host: `curl http://<lan-ip>:8787/health`.
 
+### Asking another box on the LAN
+
+Add the other machine's public key once (hot-reloaded, no restart):
+
+```bash
+# on the other box
+ssh-keygen -t ed25519 -C agent@box     # if it has no key yet
+cat ~/.ssh/id_ed25519.pub
+```
+
+Append that line to `data/authorized_keys` on this machine. Then the other
+agent can run, with no token and no local install:
+
+```bash
+ssh -p 2223 archivist@192.168.0.12 stats
+ssh -p 2223 archivist@192.168.0.12 channels | jq
+ssh -p 2223 archivist@192.168.0.12 search "fuel pump" --limit 5
+ssh -p 2223 archivist@192.168.0.12 messages <channel_id> --limit 20
+ssh -p 2223 archivist@192.168.0.12 pull "FightinJack" "images.png" > images.png
+ssh -p 2223 archivist@192.168.0.12 cat <attachment_id> > file.bin
+```
+
+For HTTP instead, copy `data/api-token` to the other box and use the
+single-file CLI (no npm install):
+
+```bash
+export ARCHIVIST_URL=http://192.168.0.12:8787
+export ARCHIVIST_TOKEN=<token from data/api-token>
+node archivist.mjs search "fuel pump" --limit 5
+node archivist.mjs pull "FightinJack" "images.png" --out images.png
+```
+
+`channels` resolves and caches guild/channel/DM **metadata** on first call
+(about 15 seconds once, then five-minute cache); no messages are fetched. Tell
+the agent explicitly: `ssh -p 2223 archivist@192.168.0.12` is the archive API;
+`search` needs a channel id for DM speed, `pull` takes chat name + filename.
+
 ### 2. SSH (no token, key-only)
 
 Add agent public keys to `data/authorized_keys` (one per line; hot-reloaded):

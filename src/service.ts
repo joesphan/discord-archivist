@@ -11,7 +11,7 @@ import {
   type SearchOptions,
 } from './db.js';
 import type { DiscordApi } from './discord.js';
-import { normalizeAttachment } from './discord.js';
+import { normalizeAttachment, TEXT_CHANNEL_TYPES } from './discord.js';
 import type { Config } from './env.js';
 import { downloadToStore } from './files.js';
 
@@ -240,13 +240,82 @@ export class ArchiveService {
     };
   }
 
+  private directoryAt = 0;
+
+  /**
+   * Fetch guild/channel/DM metadata only. No messages, no attachments.
+   * This is what makes name-based search and pull usable when the archive is
+   * empty; it is not a backfill. Refreshes at most every five minutes.
+   */
+  async refreshDirectory(force = false): Promise<void> {
+    if (!force && Date.now() - this.directoryAt < 5 * 60_000) return;
+    const { api, cfg } = this.live();
+    const guilds = (await api.guilds()).filter(
+      (g) => cfg.guildAllowlist.length === 0 || cfg.guildAllowlist.includes(g.id),
+    );
+    for (const guild of guilds) {
+      this.db.upsertGuild(guild);
+      try {
+        for (const ch of await api.guildChannels(guild.id)) {
+          if (!TEXT_CHANNEL_TYPES.has(ch.type)) continue;
+          this.db.upsertChannel({
+            id: ch.id,
+            guild_id: guild.id,
+            parent_id: ch.parent_id ?? null,
+            type: ch.type,
+            name: ch.name ?? null,
+            topic: ch.topic ?? null,
+            archived: ch.thread_metadata?.archived ?? false,
+            last_message_id: ch.last_message_id ?? null,
+          });
+        }
+      } catch {
+        /* one guild's channel listing failure must not kill the directory */
+      }
+    }
+    try {
+      for (const dm of await api.dmChannels()) {
+        if (dm.type !== 1 && dm.type !== 3) continue;
+        const who = dm.recipients?.map((r) => r.global_name || r.username).filter(Boolean).join(', ');
+        this.db.upsertChannel({
+          id: dm.id,
+          guild_id: null,
+          parent_id: null,
+          type: dm.type,
+          name: dm.name ?? (who ? `DM: ${who}` : `DM ${dm.id}`),
+          topic: null,
+          archived: false,
+          last_message_id: dm.last_message_id ?? null,
+        });
+      }
+    } catch {
+      /* DMs unavailable; guild directory still useful */
+    }
+    this.directoryAt = Date.now();
+  }
+
+  async listChannelsLive(guildId?: string): Promise<unknown[]> {
+    await this.refreshDirectory();
+    return this.db.listChannels(guildId);
+  }
+
+  async listGuildsLive(): Promise<unknown[]> {
+    await this.refreshDirectory();
+    return this.db.listGuilds();
+  }
+
   private async channelBy(idOrName: string): Promise<ChannelRow | null> {
     const direct = this.db.getChannel(idOrName);
     if (direct) return direct;
-    const named = this.db.findChannelsByName(idOrName);
-    const exact = named.find((c) => (c.name ?? '').toLowerCase() === idOrName.toLowerCase());
-    if (exact) return exact;
-    if (named[0]) return named[0];
+    const find = (): ChannelRow | null => {
+      const named = this.db.findChannelsByName(idOrName);
+      return named.find((c) => (c.name ?? '').toLowerCase() === idOrName.toLowerCase()) ?? named[0] ?? null;
+    };
+    const cached = find();
+    if (cached) return cached;
+    await this.refreshDirectory().catch(() => undefined);
+    const refreshed = find();
+    if (refreshed) return refreshed;
     try {
       const { api } = this.live();
       const ch = await api.channel(idOrName);

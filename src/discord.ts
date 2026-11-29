@@ -26,6 +26,7 @@ export interface ApiChannel {
   topic?: string | null;
   parent_id?: string | null;
   last_message_id?: string | null;
+  recipients?: Array<{ username?: string; global_name?: string }>;
   thread_metadata?: { archived?: boolean; archive_timestamp?: string };
 }
 
