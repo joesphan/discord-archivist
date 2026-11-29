@@ -103,6 +103,17 @@ curl -H "Authorization: Bearer $TOKEN" \
 `GET /health` is unauthenticated. Everything else needs the bearer token (or
 `?token=`). CORS is open for GET so a browser dashboard can read it.
 
+Windows Firewall: an inbound allow rule for `C:\Program Files\nodejs\node.exe`
+already covers both ports. If a machine has no such rule, add one from an
+**elevated** PowerShell:
+
+```powershell
+New-NetFirewallRule -DisplayName "discord-archivist" -Direction Inbound `
+  -Protocol TCP -LocalPort 8787,2223 -Action Allow -Profile Private
+```
+
+Then from another host: `curl http://<lan-ip>:8787/health`.
+
 ### 2. SSH (no token, key-only)
 
 Add agent public keys to `data/authorized_keys` (one per line; hot-reloaded):
