@@ -289,6 +289,7 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
                 limit,
                 before: url.searchParams.get('before') ?? undefined,
                 after: url.searchParams.get('after') ?? undefined,
+                around: url.searchParams.get('around') ?? undefined,
               })
           : q
             ? service.search({

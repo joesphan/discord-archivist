@@ -310,6 +310,7 @@ Examples:
         ? await service.listLive(channelId, {
             before: args.flags.get('before'),
             after: args.flags.get('after'),
+            around: args.flags.get('around'),
             limit: Number.isFinite(limit) ? limit : 50,
           })
         : service.list({

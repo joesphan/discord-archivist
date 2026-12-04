@@ -426,7 +426,7 @@ export class ArchiveService {
 
   async listLive(
     channelId: string,
-    opts: { limit?: number; before?: string; after?: string } = {},
+    opts: { limit?: number; before?: string; after?: string; around?: string } = {},
   ): Promise<{ total: number; messages: HydratedMessage[]; live: true }> {
     const { api } = this.live();
     const channel = await this.channelBy(channelId);
@@ -435,6 +435,7 @@ export class ArchiveService {
       limit: Math.min(Math.max(opts.limit ?? 50, 1), 100),
       before: opts.before,
       after: opts.after,
+      around: opts.around,
     });
     this.cacheDiscord(messages, channel.guild_id);
     return {

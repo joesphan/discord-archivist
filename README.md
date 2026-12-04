@@ -153,7 +153,8 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /messages?q=&channel_id=&author_id=&after=&before=&limit=&offset=` | FTS search; `format=md\|jsonl` |
+| `GET /messages?q=&channel_id=&author_id=&after=&before=&around=&limit=&offset=` | FTS search; `format=md\|jsonl` |
+| `GET /messages?channel_id=<id>&around=<message_id>` | Read messages around an id (DM/guild) |
 | `GET /messages?channel_id=<id>&limit=50` | List without search |
 | `GET /messages/<id>` | One message + attachments |
 | `GET /channels` / `GET /guilds` | Visibility map |

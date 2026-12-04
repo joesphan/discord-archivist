@@ -218,11 +218,12 @@ export class DiscordApi {
 
   async messages(
     channelId: string,
-    opts: { before?: string; after?: string; limit?: number } = {},
+    opts: { before?: string; after?: string; around?: string; limit?: number } = {},
   ): Promise<DiscordMessage[]> {
     const query: Record<string, string | number> = { limit: opts.limit ?? 100 };
     if (opts.before) query.before = opts.before;
     if (opts.after) query.after = opts.after;
+    if (opts.around) query.around = opts.around;
     return this.request<DiscordMessage[]>('GET', Routes.channelMessages(channelId), { query });
   }
 

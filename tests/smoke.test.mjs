@@ -9,6 +9,8 @@ process.env.PORT = '0';
 process.env.ARCHIVIST_OFFLINE = '1';
 process.env.API_TOKEN = '';
 process.env.ONDEMAND = '0';
+process.env.ALLOW_SEND = '0';
+process.env.SEND_ALLOWLIST = '';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'discord-archivist-test-'));
 
 const { loadConfig } = await import('../dist/env.js');
