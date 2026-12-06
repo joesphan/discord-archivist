@@ -111,7 +111,7 @@ async function main(): Promise<void> {
 
   let ssh: SshServer | null = null;
   if (cfg.sshEnabled) {
-    ssh = await startSshServer({ cfg, service, syncer, sendGate });
+    ssh = await startSshServer({ cfg, service, syncer, sendGate, adminGate });
     console.log(`[ssh] command example: ssh -p ${ssh.port} archivist@<this-host> stats`);
   }
 

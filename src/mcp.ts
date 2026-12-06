@@ -36,6 +36,20 @@ async function call(path: string): Promise<unknown> {
   return JSON.parse(text) as unknown;
 }
 
+async function mutate(path: string, method: string, body: unknown): Promise<unknown> {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}: ${text.slice(0, 500)}`);
+  return JSON.parse(text) as unknown;
+}
+
 async function fetchBytes(path: string): Promise<Buffer> {
   const res = await fetch(`${baseUrl}${path}`, {
     headers: token ? { authorization: `Bearer ${token}` } : {},
@@ -181,6 +195,100 @@ server.tool(
     if (!res.ok) throw new Error(`${res.status}: ${body.slice(0, 500)}`);
     return text(JSON.parse(body) as unknown);
   },
+);
+
+server.tool(
+  'discord_admin_status',
+  'Report whether channel administration is enabled, which guilds are allowed, and whether deletion is enabled.',
+  {},
+  async () => text(await call('/admin/status')),
+);
+
+server.tool(
+  'discord_create_channel',
+  'Create a channel in an allowlisted guild. Requires ALLOW_ADMIN=1 and confirm:true. Audited.',
+  {
+    guild_id: z.string().regex(/^\d+$/),
+    name: z.string().min(1).max(100),
+    type: z.number().int().min(0).max(16).optional().describe('0 text, 2 voice, 4 category, 5 announcement, 15 forum'),
+    parent_id: z.string().regex(/^\d+$/).nullable().optional(),
+    topic: z.string().max(1024).nullable().optional(),
+    position: z.number().int().min(0).optional(),
+    confirm: z.literal(true),
+  },
+  async (args) => text(await mutate('/admin/channels', 'POST', args)),
+);
+
+server.tool(
+  'discord_edit_channel',
+  'Edit a channel name/topic/position/parent/nsfw/slowmode. Requires ALLOW_ADMIN=1 and confirm:true. Audited.',
+  {
+    guild_id: z.string().regex(/^\d+$/),
+    channel_id: z.string().regex(/^\d+$/),
+    name: z.string().min(1).max(100).optional(),
+    topic: z.string().max(1024).nullable().optional(),
+    position: z.number().int().min(0).optional(),
+    parent_id: z.string().regex(/^\d+$/).nullable().optional(),
+    nsfw: z.boolean().optional(),
+    rate_limit_per_user: z.number().int().min(0).max(21_600).optional(),
+    confirm: z.literal(true),
+  },
+  async ({ guild_id, channel_id, ...patch }) =>
+    text(await mutate(`/admin/channels/${channel_id}`, 'PATCH', { guild_id, ...patch })),
+);
+
+server.tool(
+  'discord_delete_channel',
+  'Delete a channel. Requires ALLOW_ADMIN=1, ADMIN_ALLOW_DELETE=1 and confirm:true. Audited and irreversible.',
+  {
+    guild_id: z.string().regex(/^\d+$/),
+    channel_id: z.string().regex(/^\d+$/),
+    confirm: z.literal(true),
+  },
+  async ({ guild_id, channel_id }) =>
+    text(await mutate(`/admin/channels/${channel_id}`, 'DELETE', { guild_id, confirm: true })),
+);
+
+server.tool(
+  'discord_set_channel_permission',
+  'Set a channel permission overwrite. Requires ALLOW_ADMIN=1 and confirm:true. type 0=role, 1=member; allow/deny are permission bitfields as decimal strings.',
+  {
+    guild_id: z.string().regex(/^\d+$/),
+    channel_id: z.string().regex(/^\d+$/),
+    overwrite_id: z.string().regex(/^\d+$/),
+    allow: z.string().regex(/^\d+$/),
+    deny: z.string().regex(/^\d+$/),
+    type: z.union([z.literal(0), z.literal(1)]),
+    confirm: z.literal(true),
+  },
+  async ({ guild_id, channel_id, overwrite_id, allow, deny, type }) =>
+    text(
+      await mutate(`/admin/channels/${channel_id}/permissions/${overwrite_id}`, 'PUT', {
+        guild_id,
+        allow,
+        deny,
+        type,
+        confirm: true,
+      }),
+    ),
+);
+
+server.tool(
+  'discord_delete_channel_permission',
+  'Delete a channel permission overwrite. Requires ALLOW_ADMIN=1 and confirm:true. Audited.',
+  {
+    guild_id: z.string().regex(/^\d+$/),
+    channel_id: z.string().regex(/^\d+$/),
+    overwrite_id: z.string().regex(/^\d+$/),
+    confirm: z.literal(true),
+  },
+  async ({ guild_id, channel_id, overwrite_id }) =>
+    text(
+      await mutate(`/admin/channels/${channel_id}/permissions/${overwrite_id}`, 'DELETE', {
+        guild_id,
+        confirm: true,
+      }),
+    ),
 );
 
 server.tool(

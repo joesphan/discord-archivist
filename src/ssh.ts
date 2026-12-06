@@ -14,6 +14,7 @@ import type { Config } from './env.js';
 import type { ArchiveService } from './service.js';
 import type { Syncer } from './sync.js';
 import { SendError, type SendGate } from './send.js';
+import { AdminError, type AdminGate } from './admin.js';
 
 const { Server, utils } = ssh2;
 
@@ -22,6 +23,7 @@ interface Deps {
   service: ArchiveService;
   syncer: Syncer;
   sendGate: SendGate;
+  adminGate: AdminGate;
 }
 
 export interface SshServer {
@@ -145,7 +147,7 @@ function fail(stream: ServerChannel, status: number, message: string): void {
   stream.end();
 }
 
-export async function startSshServer({ cfg, service, syncer, sendGate }: Deps): Promise<SshServer> {
+export async function startSshServer({ cfg, service, syncer, sendGate, adminGate }: Deps): Promise<SshServer> {
   const hostKey = ensureHostKey(cfg.sshHostKeyFile);
   const authorized = loadAuthorizedKeys(cfg.sshAuthorizedKeysFile);
   console.log(
@@ -201,7 +203,7 @@ export async function startSshServer({ cfg, service, syncer, sendGate }: Deps): 
             return;
           }
           const argv = splitArgs(info.command);
-          void runCommand(argv, stream, { cfg, service, syncer, sendGate }).catch((err: unknown) => {
+          void runCommand(argv, stream, { cfg, service, syncer, sendGate, adminGate }).catch((err: unknown) => {
             const message = err instanceof Error ? err.stack ?? err.message : String(err);
             fail(stream, 1, `error: ${message}`);
           });
@@ -252,11 +254,17 @@ async function runCommand(argv: string[], stream: ServerChannel, deps: Deps): Pr
   export <channel_id>           # NDJSON to stdout
   sync [channel_id]
   send <channel_id> "<text>" --yes [--reply <message_id>]
+  admin-status
+  create-channel <guild_id> <name> [--type N] [--parent id] [--topic text] --yes
+  edit-channel <guild_id> <channel_id> [--name x] [--topic x] [--position N] [--parent id] [--nsfw true] [--slowmode N] --yes
+  delete-channel <guild_id> <channel_id> --yes
+  set-perm <guild_id> <channel_id> <overwrite_id> --allow <bits> --deny <bits> --type 0|1 --yes
+  delete-perm <guild_id> <channel_id> <overwrite_id> --yes
 
 Examples:
   ssh -p ${cfg.sshPort} archivist@host search "fuel pump" --limit 5
   ssh -p ${cfg.sshPort} archivist@host pull "epictuner" "log.txt" > log.txt
-  ssh -p ${cfg.sshPort} archivist@host export 123456789 > channel.jsonl
+  ssh -p ${cfg.sshPort} archivist@host create-channel 123 new-chat --yes
 `);
       return;
 
@@ -456,6 +464,134 @@ Examples:
         stream.end();
       } catch (err) {
         if (err instanceof SendError) return fail(stream, err.status, err.message);
+        throw err;
+      }
+      return;
+    }
+
+    case 'admin-status':
+      jsonOut(stream, {
+        ok: true,
+        enabled: cfg.allowAdmin,
+        guilds: cfg.adminGuilds,
+        allow_delete: cfg.adminAllowDelete,
+      });
+      stream.exit(0);
+      stream.end();
+      return;
+
+    case 'create-channel': {
+      const [guildId, name] = args.positional;
+      if (!guildId || !name) {
+        return fail(stream, 2, 'usage: create-channel <guild_id> <name> [--type N] [--parent id] [--topic text] --yes');
+      }
+      if (args.flags.get('yes') !== 'true') {
+        return fail(stream, 2, 'refusing to mutate without --yes (explicit confirmation)');
+      }
+      try {
+        const channel = await deps.adminGate.createChannel(guildId, {
+          name,
+          type: Number(args.flags.get('type') ?? 0),
+          parent_id: args.flags.get('parent') ?? null,
+          topic: args.flags.get('topic') ?? null,
+          position: args.flags.has('position') ? Number(args.flags.get('position')) : undefined,
+        });
+        jsonOut(stream, { ok: true, channel });
+        stream.exit(0);
+        stream.end();
+      } catch (err) {
+        if (err instanceof AdminError) return fail(stream, err.status, err.message);
+        throw err;
+      }
+      return;
+    }
+
+    case 'edit-channel': {
+      const [guildId, channelId] = args.positional;
+      if (!guildId || !channelId) {
+        return fail(stream, 2, 'usage: edit-channel <guild_id> <channel_id> [fields] --yes');
+      }
+      if (args.flags.get('yes') !== 'true') {
+        return fail(stream, 2, 'refusing to mutate without --yes (explicit confirmation)');
+      }
+      try {
+        const channel = await deps.adminGate.editChannel(guildId, channelId, {
+          name: args.flags.get('name'),
+          topic: args.flags.has('topic') ? (args.flags.get('topic') ?? '') : undefined,
+          position: args.flags.has('position') ? Number(args.flags.get('position')) : undefined,
+          parent_id: args.flags.has('parent') ? (args.flags.get('parent') ?? null) : undefined,
+          nsfw: args.flags.has('nsfw') ? args.flags.get('nsfw') === 'true' : undefined,
+          rate_limit_per_user: args.flags.has('slowmode')
+            ? Number(args.flags.get('slowmode'))
+            : undefined,
+        });
+        jsonOut(stream, { ok: true, channel });
+        stream.exit(0);
+        stream.end();
+      } catch (err) {
+        if (err instanceof AdminError) return fail(stream, err.status, err.message);
+        throw err;
+      }
+      return;
+    }
+
+    case 'delete-channel': {
+      const [guildId, channelId] = args.positional;
+      if (!guildId || !channelId) return fail(stream, 2, 'usage: delete-channel <guild_id> <channel_id> --yes');
+      if (args.flags.get('yes') !== 'true') {
+        return fail(stream, 2, 'refusing to delete without --yes (explicit confirmation)');
+      }
+      try {
+        await deps.adminGate.deleteChannel(guildId, channelId);
+        jsonOut(stream, { ok: true, deleted: channelId });
+        stream.exit(0);
+        stream.end();
+      } catch (err) {
+        if (err instanceof AdminError) return fail(stream, err.status, err.message);
+        throw err;
+      }
+      return;
+    }
+
+    case 'set-perm': {
+      const [guildId, channelId, overwriteId] = args.positional;
+      if (!guildId || !channelId || !overwriteId) {
+        return fail(stream, 2, 'usage: set-perm <guild> <channel> <overwrite> --allow <bits> --deny <bits> --type 0|1 --yes');
+      }
+      if (args.flags.get('yes') !== 'true') {
+        return fail(stream, 2, 'refusing to mutate without --yes (explicit confirmation)');
+      }
+      try {
+        await deps.adminGate.setPermission(guildId, channelId, overwriteId, {
+          allow: args.flags.get('allow') ?? '0',
+          deny: args.flags.get('deny') ?? '0',
+          type: Number(args.flags.get('type') ?? 0),
+        });
+        jsonOut(stream, { ok: true, channel_id: channelId, overwrite_id: overwriteId });
+        stream.exit(0);
+        stream.end();
+      } catch (err) {
+        if (err instanceof AdminError) return fail(stream, err.status, err.message);
+        throw err;
+      }
+      return;
+    }
+
+    case 'delete-perm': {
+      const [guildId, channelId, overwriteId] = args.positional;
+      if (!guildId || !channelId || !overwriteId) {
+        return fail(stream, 2, 'usage: delete-perm <guild> <channel> <overwrite> --yes');
+      }
+      if (args.flags.get('yes') !== 'true') {
+        return fail(stream, 2, 'refusing to mutate without --yes (explicit confirmation)');
+      }
+      try {
+        await deps.adminGate.deletePermission(guildId, channelId, overwriteId);
+        jsonOut(stream, { ok: true, channel_id: channelId, overwrite_id: overwriteId });
+        stream.exit(0);
+        stream.end();
+      } catch (err) {
+        if (err instanceof AdminError) return fail(stream, err.status, err.message);
         throw err;
       }
       return;
