@@ -1,11 +1,13 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
 import type { Config } from './env.js';
 import type { ArchiveService } from './service.js';
 import type { Syncer } from './sync.js';
 import type { DiscordApi } from './discord.js';
 import { SendError, type SendGate } from './send.js';
+import { AdminError, type AdminGate } from './admin.js';
 
 export interface ApiDeps {
   cfg: Config;
@@ -13,7 +15,47 @@ export interface ApiDeps {
   syncer: Syncer;
   api: DiscordApi;
   sendGate: SendGate;
+  adminGate: AdminGate;
 }
+
+const adminCreateChannel = z.object({
+  guild_id: z.string().regex(/^\d+$/),
+  name: z.string().min(1).max(100),
+  type: z.number().int().min(0).max(16).optional(),
+  parent_id: z.string().regex(/^\d+$/).nullable().optional(),
+  topic: z.string().max(1024).nullable().optional(),
+  position: z.number().int().min(0).optional(),
+  confirm: z.literal(true),
+});
+
+const adminEditChannel = z.object({
+  guild_id: z.string().regex(/^\d+$/),
+  name: z.string().min(1).max(100).optional(),
+  topic: z.string().max(1024).nullable().optional(),
+  position: z.number().int().min(0).optional(),
+  parent_id: z.string().regex(/^\d+$/).nullable().optional(),
+  nsfw: z.boolean().optional(),
+  rate_limit_per_user: z.number().int().min(0).max(21_600).optional(),
+  confirm: z.literal(true),
+});
+
+const adminDeleteChannel = z.object({
+  guild_id: z.string().regex(/^\d+$/),
+  confirm: z.literal(true),
+});
+
+const adminPermission = z.object({
+  guild_id: z.string().regex(/^\d+$/),
+  allow: z.string().regex(/^\d+$/),
+  deny: z.string().regex(/^\d+$/),
+  type: z.union([z.literal(0), z.literal(1)]),
+  confirm: z.literal(true),
+});
+
+const adminDeletePermission = z.object({
+  guild_id: z.string().regex(/^\d+$/),
+  confirm: z.literal(true),
+});
 
 export interface ApiServer {
   server: Server;
@@ -109,7 +151,7 @@ function markdown(messages: Array<Record<string, unknown>>): string {
   return out.join('\n');
 }
 
-export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps): ApiServer {
+export function createApiServer({ cfg, service, syncer, api, sendGate, adminGate }: ApiDeps): ApiServer {
   const startedAt = Date.now();
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -201,6 +243,162 @@ export function createApiServer({ cfg, service, syncer, api, sendGate }: ApiDeps
           json(res, 200, { ok: true, sent });
         } catch (err) {
           if (err instanceof SendError) {
+            json(res, err.status, { ok: false, error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (req.method === 'GET' && path === '/admin/status') {
+        json(res, 200, {
+          ok: true,
+          enabled: cfg.allowAdmin,
+          guilds: cfg.adminGuilds,
+          allow_delete: cfg.adminAllowDelete,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && path === '/admin/channels') {
+        const raw = await readBody(req);
+        let body: unknown;
+        try {
+          body = raw ? JSON.parse(raw) : null;
+        } catch {
+          json(res, 400, { ok: false, error: 'invalid JSON body' });
+          return;
+        }
+        const parsed = adminCreateChannel.safeParse(body);
+        if (!parsed.success) {
+          json(res, 400, { ok: false, error: 'invalid body', issues: parsed.error.issues });
+          return;
+        }
+        try {
+          const { guild_id, confirm: _confirm, ...create } = parsed.data;
+          const channel = await adminGate.createChannel(guild_id, create);
+          json(res, 200, { ok: true, channel });
+        } catch (err) {
+          if (err instanceof AdminError) {
+            json(res, err.status, { ok: false, error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      const adminChannelMatch = /^\/admin\/channels\/(\d+)$/.exec(path);
+      if (adminChannelMatch && req.method === 'PATCH') {
+        const channelId = adminChannelMatch[1]!;
+        const raw = await readBody(req);
+        let body: unknown;
+        try {
+          body = raw ? JSON.parse(raw) : null;
+        } catch {
+          json(res, 400, { ok: false, error: 'invalid JSON body' });
+          return;
+        }
+        const parsed = adminEditChannel.safeParse(body);
+        if (!parsed.success) {
+          json(res, 400, { ok: false, error: 'invalid body', issues: parsed.error.issues });
+          return;
+        }
+        try {
+          const { guild_id, confirm: _confirm, ...patch } = parsed.data;
+          const channel = await adminGate.editChannel(guild_id, channelId, patch);
+          json(res, 200, { ok: true, channel });
+        } catch (err) {
+          if (err instanceof AdminError) {
+            json(res, err.status, { ok: false, error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (adminChannelMatch && req.method === 'DELETE') {
+        const channelId = adminChannelMatch[1]!;
+        const raw = await readBody(req);
+        let body: unknown;
+        try {
+          body = raw ? JSON.parse(raw) : null;
+        } catch {
+          json(res, 400, { ok: false, error: 'invalid JSON body' });
+          return;
+        }
+        const parsed = adminDeleteChannel.safeParse(body);
+        if (!parsed.success) {
+          json(res, 400, { ok: false, error: 'invalid body', issues: parsed.error.issues });
+          return;
+        }
+        try {
+          await adminGate.deleteChannel(parsed.data.guild_id, channelId);
+          json(res, 200, { ok: true, deleted: channelId });
+        } catch (err) {
+          if (err instanceof AdminError) {
+            json(res, err.status, { ok: false, error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      const adminPermissionMatch = /^\/admin\/channels\/(\d+)\/permissions\/(\d+)$/.exec(path);
+      if (adminPermissionMatch && req.method === 'PUT') {
+        const channelId = adminPermissionMatch[1]!;
+        const overwriteId = adminPermissionMatch[2]!;
+        const raw = await readBody(req);
+        let body: unknown;
+        try {
+          body = raw ? JSON.parse(raw) : null;
+        } catch {
+          json(res, 400, { ok: false, error: 'invalid JSON body' });
+          return;
+        }
+        const parsed = adminPermission.safeParse(body);
+        if (!parsed.success) {
+          json(res, 400, { ok: false, error: 'invalid body', issues: parsed.error.issues });
+          return;
+        }
+        try {
+          const { guild_id, confirm: _confirm, ...patch } = parsed.data;
+          await adminGate.setPermission(guild_id, channelId, overwriteId, patch);
+          json(res, 200, { ok: true, channel_id: channelId, overwrite_id: overwriteId });
+        } catch (err) {
+          if (err instanceof AdminError) {
+            json(res, err.status, { ok: false, error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (adminPermissionMatch && req.method === 'DELETE') {
+        const channelId = adminPermissionMatch[1]!;
+        const overwriteId = adminPermissionMatch[2]!;
+        const raw = await readBody(req);
+        let body: unknown;
+        try {
+          body = raw ? JSON.parse(raw) : null;
+        } catch {
+          json(res, 400, { ok: false, error: 'invalid JSON body' });
+          return;
+        }
+        const parsed = adminDeletePermission.safeParse(body);
+        if (!parsed.success) {
+          json(res, 400, { ok: false, error: 'invalid body', issues: parsed.error.issues });
+          return;
+        }
+        try {
+          await adminGate.deletePermission(parsed.data.guild_id, channelId, overwriteId);
+          json(res, 200, { ok: true, channel_id: channelId, overwrite_id: overwriteId });
+        } catch (err) {
+          if (err instanceof AdminError) {
             json(res, err.status, { ok: false, error: err.message });
             return;
           }

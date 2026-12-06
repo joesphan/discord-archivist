@@ -23,6 +23,10 @@ export interface Config {
   sendAllowlist: string[];
   sendRatePerMin: number;
   sendAuditFile: string;
+  allowAdmin: boolean;
+  adminGuilds: string[];
+  adminAllowDelete: boolean;
+  adminAuditFile: string;
   onDemand: boolean;
   onDemandScan: number;
   pollMs: number;
@@ -114,6 +118,10 @@ export function loadConfig(): Config {
     sendAllowlist: list('SEND_ALLOWLIST'),
     sendRatePerMin: Math.max(1, int('SEND_RATE_PER_MIN', 5)),
     sendAuditFile: join(dataDir, 'send-audit.jsonl'),
+    allowAdmin: process.env.ALLOW_ADMIN === '1',
+    adminGuilds: list('ADMIN_GUILDS'),
+    adminAllowDelete: process.env.ADMIN_ALLOW_DELETE === '1',
+    adminAuditFile: join(dataDir, 'admin-audit.jsonl'),
     onDemand: process.env.ONDEMAND === '1',
     onDemandScan: Math.max(0, int('ONDEMAND_SCAN_MESSAGES', 500)),
     pollMs: Math.max(2000, int('POLL_MS', userToken ? 30_000 : 15_000)),

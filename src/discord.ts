@@ -115,7 +115,7 @@ export class DiscordApi {
   }
 
   private async request<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     route: `/${string}`,
     opts: RequestOptions = {},
   ): Promise<T> {
@@ -125,17 +125,24 @@ export class DiscordApi {
         query.set(key, String(value));
       }
       const hasQuery = query.size > 0;
+      const requestOptions = { body: opts.body, ...(hasQuery ? { query } : {}) };
       const data =
         method === 'GET'
           ? await this.rest.get(route, hasQuery ? { query } : {})
-          : await this.rest.post(route, { body: opts.body, ...(hasQuery ? { query } : {}) });
+          : method === 'POST'
+            ? await this.rest.post(route, requestOptions)
+            : method === 'PATCH'
+              ? await this.rest.patch(route, requestOptions)
+              : method === 'PUT'
+                ? await this.rest.put(route, requestOptions)
+                : await this.rest.delete(route, requestOptions);
       return as<T>(data);
     }
     return this.userRequest<T>(method, route, opts);
   }
 
   private async userRequest<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     route: `/${string}`,
     opts: RequestOptions,
   ): Promise<T> {
@@ -272,6 +279,30 @@ export class DiscordApi {
       Routes.channelMessages(channelId),
       { body },
     );
+  }
+
+  async createChannel(guildId: string, body: Record<string, unknown>): Promise<ApiChannel> {
+    return this.request<ApiChannel>('POST', Routes.guildChannels(guildId), { body });
+  }
+
+  async editChannel(channelId: string, body: Record<string, unknown>): Promise<ApiChannel> {
+    return this.request<ApiChannel>('PATCH', Routes.channel(channelId), { body });
+  }
+
+  async deleteChannel(channelId: string): Promise<void> {
+    await this.request<void>('DELETE', Routes.channel(channelId));
+  }
+
+  async setChannelPermission(
+    channelId: string,
+    overwriteId: string,
+    body: Record<string, unknown>,
+  ): Promise<void> {
+    await this.request<void>('PUT', Routes.channelPermission(channelId, overwriteId), { body });
+  }
+
+  async deleteChannelPermission(channelId: string, overwriteId: string): Promise<void> {
+    await this.request<void>('DELETE', Routes.channelPermission(channelId, overwriteId));
   }
 }
 

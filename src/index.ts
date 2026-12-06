@@ -10,6 +10,7 @@ import { Syncer } from './sync.js';
 import { createApiServer } from './server.js';
 import { startSshServer, type SshServer } from './ssh.js';
 import { SendGate } from './send.js';
+import { AdminGate } from './admin.js';
 
 const LOOPBACK: Record<string, true> = { '127.0.0.1': true, '::1': true, localhost: true };
 
@@ -71,6 +72,7 @@ async function main(): Promise<void> {
   const service = new ArchiveService(db, api, cfg);
   const syncer = new Syncer(cfg, db, api);
   const sendGate = new SendGate(cfg, api);
+  const adminGate = new AdminGate(cfg, api);
 
   const offline = cfg.offline || !token;
   if (offline) {
@@ -97,7 +99,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const http = createApiServer({ cfg, service, syncer, api, sendGate });
+  const http = createApiServer({ cfg, service, syncer, api, sendGate, adminGate });
   const port = await http.listen();
   console.log(`[api] listening on ${cfg.host}:${port}`);
   for (const url of lanUrls(port)) console.log(`[api] LAN: ${url}`);
