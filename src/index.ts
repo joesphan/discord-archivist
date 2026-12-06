@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   const service = new ArchiveService(db, api, cfg);
   const syncer = new Syncer(cfg, db, api);
   const sendGate = new SendGate(cfg, api);
-  const adminGate = new AdminGate(cfg, api);
+  const adminGate = new AdminGate(cfg, api, () => service.invalidateDirectory());
 
   const offline = cfg.offline || !token;
   if (offline) {

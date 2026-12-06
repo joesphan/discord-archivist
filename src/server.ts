@@ -458,8 +458,9 @@ export function createApiServer({ cfg, service, syncer, api, sendGate, adminGate
 
       if (req.method === 'GET' && path === '/channels') {
         const guildId = url.searchParams.get('guild_id') ?? undefined;
+        const force = url.searchParams.get('refresh') === '1';
         const channels = cfg.onDemand
-          ? await service.listChannelsLive(guildId)
+          ? await service.listChannelsLive(guildId, force)
           : service.listChannels(guildId);
         json(res, 200, { ok: true, channels });
         return;

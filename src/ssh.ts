@@ -276,8 +276,9 @@ Examples:
 
     case 'channels': {
       const guildId = args.flags.get('guild');
+      const force = args.flags.get('refresh') === 'true';
       const channels = cfg.onDemand
-        ? await service.listChannelsLive(guildId)
+        ? await service.listChannelsLive(guildId, force)
         : service.listChannels(guildId);
       jsonOut(stream, { ok: true, channels });
       stream.exit(0);

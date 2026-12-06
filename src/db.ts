@@ -519,6 +519,21 @@ export class ArchiveDb {
     );
   }
 
+  /**
+   * Remove directory rows that Discord no longer returns. Threads (10/11/12)
+   * are preserved because guild channel listing never includes them.
+   */
+  pruneChannels(guildId: string | null, keepIds: string[]): number {
+    const base = guildId
+      ? "DELETE FROM channels WHERE guild_id = ? AND type NOT IN (10, 11, 12)"
+      : 'DELETE FROM channels WHERE guild_id IS NULL AND type IN (1, 3)';
+    const placeholders = keepIds.map(() => '?').join(',');
+    const sql = keepIds.length > 0 ? `${base} AND id NOT IN (${placeholders})` : base;
+    const params: string[] = guildId ? [guildId, ...keepIds] : [...keepIds];
+    const result = this.db.prepare(sql).run(...params);
+    return Number(result.changes);
+  }
+
   getChannel(channelId: string): ChannelRow | null {
     return this.one<ChannelRow>('SELECT * FROM channels WHERE id = ?', [channelId]) ?? null;
   }

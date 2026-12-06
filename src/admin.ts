@@ -44,6 +44,7 @@ export class AdminGate {
   constructor(
     private readonly cfg: Config,
     private readonly api: DiscordApi,
+    private readonly onChange?: () => void,
   ) {}
 
   get enabled(): boolean {
@@ -86,6 +87,7 @@ export class AdminGate {
     if (body.position !== undefined) payload.position = body.position;
     const channel = await this.api.createChannel(guildId, payload);
     this.audit('create_channel', { guild_id: guildId, channel_id: channel.id, name: body.name });
+    this.onChange?.();
     return channel;
   }
 
@@ -103,6 +105,7 @@ export class AdminGate {
     if (Object.keys(payload).length === 0) throw new AdminError(400, 'no editable fields supplied');
     const channel = await this.api.editChannel(channelId, payload);
     this.audit('edit_channel', { guild_id: guildId, channel_id: channelId, fields: Object.keys(payload) });
+    this.onChange?.();
     return channel;
   }
 
@@ -113,6 +116,7 @@ export class AdminGate {
     }
     await this.api.deleteChannel(channelId);
     this.audit('delete_channel', { guild_id: guildId, channel_id: channelId });
+    this.onChange?.();
   }
 
   async setPermission(
@@ -141,6 +145,7 @@ export class AdminGate {
       deny: patch.deny,
       type: patch.type,
     });
+    this.onChange?.();
   }
 
   async deletePermission(guildId: string, channelId: string, overwriteId: string): Promise<void> {
@@ -151,5 +156,6 @@ export class AdminGate {
       channel_id: channelId,
       overwrite_id: overwriteId,
     });
+    this.onChange?.();
   }
 }

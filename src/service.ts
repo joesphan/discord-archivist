@@ -256,8 +256,10 @@ export class ArchiveService {
     for (const guild of guilds) {
       this.db.upsertGuild(guild);
       try {
+        const seen = new Set<string>();
         for (const ch of await api.guildChannels(guild.id)) {
           if (!TEXT_CHANNEL_TYPES.has(ch.type)) continue;
+          seen.add(ch.id);
           this.db.upsertChannel({
             id: ch.id,
             guild_id: guild.id,
@@ -269,13 +271,16 @@ export class ArchiveService {
             last_message_id: ch.last_message_id ?? null,
           });
         }
+        this.db.pruneChannels(guild.id, [...seen]);
       } catch {
         /* one guild's channel listing failure must not kill the directory */
       }
     }
     try {
+      const seen = new Set<string>();
       for (const dm of await api.dmChannels()) {
         if (dm.type !== 1 && dm.type !== 3) continue;
+        seen.add(dm.id);
         const who = dm.recipients?.map((r) => r.global_name || r.username).filter(Boolean).join(', ');
         this.db.upsertChannel({
           id: dm.id,
@@ -288,14 +293,20 @@ export class ArchiveService {
           last_message_id: dm.last_message_id ?? null,
         });
       }
+      this.db.pruneChannels(null, [...seen]);
     } catch {
       /* DMs unavailable; guild directory still useful */
     }
     this.directoryAt = Date.now();
   }
 
-  async listChannelsLive(guildId?: string): Promise<unknown[]> {
-    await this.refreshDirectory();
+  /** Force the next /channels call to re-read Discord after an admin mutation. */
+  invalidateDirectory(): void {
+    this.directoryAt = 0;
+  }
+
+  async listChannelsLive(guildId?: string, force = false): Promise<unknown[]> {
+    await this.refreshDirectory(force);
     return this.db.listChannels(guildId);
   }
 
