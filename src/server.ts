@@ -90,6 +90,7 @@ interface SendBody {
   channel_id: string;
   content: string;
   reply_to: string | undefined;
+  file_path: string | undefined;
   confirm: boolean;
 }
 
@@ -99,8 +100,16 @@ function readSendBody(value: unknown): SendBody | null {
   if (!('content' in value) || typeof value.content !== 'string') return null;
   const reply =
     'reply_to' in value && typeof value.reply_to === 'string' ? value.reply_to : undefined;
+  const file =
+    'file_path' in value && typeof value.file_path === 'string' ? value.file_path : undefined;
   const confirm = 'confirm' in value && value.confirm === true;
-  return { channel_id: value.channel_id, content: value.content, reply_to: reply, confirm };
+  return {
+    channel_id: value.channel_id,
+    content: value.content,
+    reply_to: reply,
+    file_path: file,
+    confirm,
+  };
 }
 
 function bearer(req: IncomingMessage, url: URL): string | null {
@@ -239,7 +248,12 @@ export function createApiServer({ cfg, service, syncer, api, sendGate, adminGate
           return;
         }
         try {
-          const sent = await sendGate.send(body.channel_id, body.content, body.reply_to);
+          const sent = await sendGate.send(
+            body.channel_id,
+            body.content,
+            body.reply_to,
+            body.file_path,
+          );
           json(res, 200, { ok: true, sent });
         } catch (err) {
           if (err instanceof SendError) {

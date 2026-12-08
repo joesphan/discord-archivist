@@ -253,7 +253,7 @@ async function runCommand(argv: string[], stream: ServerChannel, deps: Deps): Pr
   cat <attachment_id|sha256>    # writes raw bytes to stdout
   export <channel_id>           # NDJSON to stdout
   sync [channel_id]
-  send <channel_id> "<text>" --yes [--reply <message_id>]
+  send <channel_id> "<text>" [--file <path>] --yes [--reply <message_id>]
   admin-status
   create-channel <guild_id> <name> [--type N] [--parent id] [--topic text] --yes
   edit-channel <guild_id> <channel_id> [--name x] [--topic x] [--position N] [--parent id] [--nsfw true] [--slowmode N] --yes
@@ -452,14 +452,15 @@ Examples:
     case 'send': {
       const [channel, ...words] = args.positional;
       const content = words.join(' ').trim();
-      if (!channel || !content) {
-        return fail(stream, 2, 'usage: send <channel_id> "<text>" --yes [--reply <message_id>]');
+      const filePath = args.flags.get('file') ?? undefined;
+      if (!channel || (!content && !filePath)) {
+        return fail(stream, 2, 'usage: send <channel_id> "<text>" [--file <path>] --yes [--reply <message_id>]');
       }
       if (args.flags.get('yes') !== 'true') {
         return fail(stream, 2, 'refusing to send without --yes (explicit human confirmation)');
       }
       try {
-        const sent = await deps.sendGate.send(channel, content, args.flags.get('reply'));
+        const sent = await deps.sendGate.send(channel, content, args.flags.get('reply'), filePath);
         jsonOut(stream, { ok: true, sent });
         stream.exit(0);
         stream.end();

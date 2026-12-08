@@ -23,6 +23,7 @@ export interface Config {
   sendAllowlist: string[];
   sendRatePerMin: number;
   sendAuditFile: string;
+  sendFileRoots: string[];
   allowAdmin: boolean;
   adminGuilds: string[];
   adminAllowDelete: boolean;
@@ -118,6 +119,10 @@ export function loadConfig(): Config {
     sendAllowlist: list('SEND_ALLOWLIST'),
     sendRatePerMin: Math.max(1, int('SEND_RATE_PER_MIN', 5)),
     sendAuditFile: join(dataDir, 'send-audit.jsonl'),
+    sendFileRoots: (() => {
+      const roots = list('SEND_FILE_ROOTS');
+      return roots.length > 0 ? roots.map((r) => resolve(r)) : [dataDir];
+    })(),
     allowAdmin: process.env.ALLOW_ADMIN === '1',
     adminGuilds: list('ADMIN_GUILDS'),
     adminAllowDelete: process.env.ADMIN_ALLOW_DELETE === '1',

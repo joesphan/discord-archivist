@@ -1,5 +1,7 @@
 import { appendFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { basename, resolve } from 'node:path';
+import { statSync } from 'node:fs';
 import type { Config } from './env.js';
 import type { AuthMode, DiscordApi } from './discord.js';
 
@@ -38,15 +40,31 @@ export class SendGate {
     channelId: string,
     content: string,
     replyTo?: string,
+    filePath?: string,
   ): Promise<{ id: string; channel_id: string }> {
     if (!this.cfg.allowSend) {
       throw new SendError(403, 'send disabled: set ALLOW_SEND=1 and restart');
     }
-    if (content.length === 0 || content.length > 2000) {
-      throw new SendError(400, 'content must be 1..2000 characters');
+    if (content.length > 2000) {
+      throw new SendError(400, 'content must be <=2000 characters');
     }
+    if (!content && !filePath) throw new SendError(400, 'content or file_path is required');
     if (this.cfg.sendAllowlist.length > 0 && !this.cfg.sendAllowlist.includes(channelId)) {
       throw new SendError(403, 'channel not in SEND_ALLOWLIST');
+    }
+
+    let resolvedFile: string | undefined;
+    if (filePath) {
+      resolvedFile = resolve(filePath);
+      const root = this.cfg.sendFileRoots.find((r) =>
+        resolvedFile!.toLowerCase().startsWith(r.toLowerCase()),
+      );
+      if (!root) throw new SendError(403, 'file_path is outside SEND_FILE_ROOTS');
+      try {
+        if (!statSync(resolvedFile).isFile()) throw new Error('not a file');
+      } catch {
+        throw new SendError(400, 'file_path does not exist or is not a file');
+      }
     }
 
     const now = Date.now();
@@ -55,7 +73,7 @@ export class SendGate {
       throw new SendError(429, `send rate limit: ${this.cfg.sendRatePerMin}/min`);
     }
 
-    const sent = await this.api.sendMessage(channelId, { content, replyTo });
+    const sent = await this.api.sendMessage(channelId, { content, replyTo, filePath: resolvedFile });
     this.sentAt.push(now);
     appendFileSync(
       this.cfg.sendAuditFile,
@@ -67,6 +85,7 @@ export class SendGate {
         reply_to: replyTo ?? null,
         chars: content.length,
         sha256: createHash('sha256').update(content).digest('hex'),
+        file: resolvedFile ? basename(resolvedFile) : null,
       })}\n`,
     );
     return sent;

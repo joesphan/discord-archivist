@@ -1,4 +1,6 @@
 import { REST, Routes } from 'discord.js';
+import { readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import type { RESTGetAPIGuildChannelsResult, RESTGetAPIGuildThreadsResult } from 'discord-api-types/v10';
 import type { DiscordAttachment, DiscordMessage } from './db.js';
 
@@ -152,13 +154,18 @@ export class DiscordApi {
     }
 
     for (let attempt = 0; attempt < 6; attempt += 1) {
+      const isForm = opts.body instanceof FormData;
       const res = await fetch(url, {
         method,
         headers: {
           authorization: this.token,
-          ...(opts.body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...(opts.body === undefined || isForm ? {} : { 'content-type': 'application/json' }),
         },
-        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+        body: isForm
+          ? (opts.body as FormData)
+          : opts.body === undefined
+            ? undefined
+            : JSON.stringify(opts.body),
       });
 
       if (res.status === 429) {
@@ -268,11 +275,22 @@ export class DiscordApi {
   /** Explicit send. The caller must already have passed the local send gates. */
   async sendMessage(
     channelId: string,
-    payload: { content: string; replyTo?: string },
+    payload: { content?: string; replyTo?: string; filePath?: string },
   ): Promise<{ id: string; channel_id: string }> {
-    const body: Record<string, unknown> = { content: payload.content };
+    const body: Record<string, unknown> = { content: payload.content ?? '' };
     if (payload.replyTo) {
       body.message_reference = { message_id: payload.replyTo, fail_if_not_exists: false };
+    }
+    if (payload.filePath) {
+      if (this.mode !== 'user') throw new Error('file uploads require user-account mode');
+      const form = new FormData();
+      form.set('payload_json', JSON.stringify(body));
+      form.append('files[0]', new Blob([readFileSync(payload.filePath)]), basename(payload.filePath));
+      return this.userRequest<{ id: string; channel_id: string }>(
+        'POST',
+        Routes.channelMessages(channelId),
+        { body: form },
+      );
     }
     return this.request<{ id: string; channel_id: string }>(
       'POST',
