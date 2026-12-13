@@ -314,6 +314,25 @@ Start-ScheduledTask -TaskName discord-archivist
 `scripts\uninstall-task.ps1` removes it. Logs stay with the task; run once in a
 terminal first to confirm the token and guild list.
 
+### Tray supervisor
+
+`scripts\install-tray.ps1` builds a small WinForms tray app (stock .NET
+Framework `csc.exe`, no SDK), adds it to the per-user Startup folder, and
+starts it. The icon is green when `/health` is up and red when down. Right-click
+for health, data folder, restart, auto-restart toggle, and the tray log.
+
+It supervises the scheduled task, not a second copy of the service: after two
+failed health checks it runs `schtasks /end` and `/run`, so an accidental kill
+or crash is recovered without touching the token or archive. Exiting the tray
+leaves the service running.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-tray.ps1
+```
+
+`scripts\uninstall-tray.ps1` removes the Startup shortcut and stops the tray;
+the service task is unchanged. Tray log: `data\tray.log`.
+
 ## Security
 
 - Token and archive stay local; never commit `.env` or `data/`.
