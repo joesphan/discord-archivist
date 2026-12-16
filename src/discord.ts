@@ -20,6 +20,11 @@ export interface ApiGuild {
   icon?: string | null;
 }
 
+export interface ApiGuildMember {
+  user: ApiUser;
+  nick?: string | null;
+}
+
 export interface ApiChannel {
   id: string;
   type: number;
@@ -28,7 +33,7 @@ export interface ApiChannel {
   topic?: string | null;
   parent_id?: string | null;
   last_message_id?: string | null;
-  recipients?: Array<{ username?: string; global_name?: string }>;
+  recipients?: Array<{ id: string; username?: string; global_name?: string }>;
   thread_metadata?: { archived?: boolean; archive_timestamp?: string };
 }
 
@@ -230,6 +235,14 @@ export class DiscordApi {
     return this.request<ApiChannel>('GET', Routes.channel(channelId));
   }
 
+  async searchGuildMembers(guildId: string, query: string, limit = 10): Promise<ApiGuildMember[]> {
+    return this.request<ApiGuildMember[]>(
+      'GET',
+      routePath(`/guilds/${guildId}/members/search`),
+      { query: { query, limit } },
+    );
+  }
+
   async messages(
     channelId: string,
     opts: { before?: string; after?: string; around?: string; limit?: number } = {},
@@ -275,9 +288,15 @@ export class DiscordApi {
   /** Explicit send. The caller must already have passed the local send gates. */
   async sendMessage(
     channelId: string,
-    payload: { content?: string; replyTo?: string; filePath?: string },
+    payload: {
+      content?: string;
+      replyTo?: string;
+      filePath?: string;
+      allowedMentions?: Record<string, unknown>;
+    },
   ): Promise<{ id: string; channel_id: string }> {
     const body: Record<string, unknown> = { content: payload.content ?? '' };
+    if (payload.allowedMentions) body.allowed_mentions = payload.allowedMentions;
     if (payload.replyTo) {
       body.message_reference = { message_id: payload.replyTo, fail_if_not_exists: false };
     }
